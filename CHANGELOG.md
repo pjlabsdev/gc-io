@@ -10,3 +10,7 @@
 - BCF-Index wie `bcftools index` (`gc-io index`): CSI entpackt byte-gleich, HG002 0,67 s (1,57 s), chr22 1,64 s (4,18 s).
 - Regionen (`view -r`) für BCF und VCF.gz: gleiche Zeilen und Reihenfolge wie bcftools (Chromosomen in Reihenfolge der Liste, Überlappungen zusammengelegt).
 - Bewusste Abweichung: Fehlt einer Probe das GT-Feld, schreibt bcftools 1.19 beim Zurückwandeln "-65", gc-io schreibt ".".
+- BAM roh lesen und schreiben (`gc_io::bam`): Datensätze als Bytes ab refID mit Feldzugriff ohne Dekodieren (für Genome4-Durchläufe), mehrfädig.
+- BAI und CSI für BAM wie `samtools index` (`gc-io index x.bam`, `-c`): byte-gleich zu samtools 1.19 auf 1000G HG00096 chr20 (2,9 Mio Reads), 0,54 s (0,55 s).
+- BAM als SAM-Text und Regionen (`gc-io view x.bam [-r ...]`): byte-gleich zu `samtools view`; noch 2x langsamer (2,1 s statt 1,0 s, Formatieren auf einem Faden).
+- Index: auch platzierte unkartierte Reads gehen wie bei htslib in die lineare Liste.

@@ -213,6 +213,9 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
         _ => Box::new(BufWriter::with_capacity(1 << 20, io::stdout())),
     };
     let rd_threads = threads.max(1);
+    if input.ends_with(".bam") {
+        return view_bam(&input, sink, rd_threads, &regions, header_only, no_header);
+    }
     let mut r = if input == "-" {
         Reader::new(io::stdin(), rd_threads)?
     } else {
@@ -291,12 +294,16 @@ fn cmd_index(args: &[String]) -> io::Result<()> {
     use gc_io::index::tabix::{self, Conf};
     let mut threads = 1usize;
     let mut tbi = false;
+    let mut csi_flag = false;
     let mut input = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-t" | "--tbi" => tbi = true,
-            "-c" | "--csi" => tbi = false,
+            "-c" | "--csi" => {
+                tbi = false;
+                csi_flag = true;
+            }
             "-f" | "--force" => {}
             "-@" | "--threads" => {
                 i += 1;
@@ -308,7 +315,13 @@ fn cmd_index(args: &[String]) -> io::Result<()> {
     }
     let input = input.ok_or_else(|| io::Error::other("Eingabe fehlt"))?;
     let path = std::path::Path::new(&input);
-    if input.ends_with(".bcf") {
+    if input.ends_with(".bam") {
+        let idx = gc_io::bam::build_index(path, if csi_flag { 14 } else { 0 }, threads)?;
+        let out = format!("{input}.{}", if csi_flag { "csi" } else { "bai" });
+        let tmp = format!("{out}.tmp");
+        idx.write(BufWriter::new(File::create(&tmp)?))?;
+        std::fs::rename(tmp, out)?;
+    } else if input.ends_with(".bcf") {
         let idx = gc_io::vcf::index_bcf(path, threads)?;
         let out = format!("{input}.csi");
         idx.write(BufWriter::new(File::create(out)?))?;
@@ -316,4 +329,49 @@ fn cmd_index(args: &[String]) -> io::Result<()> {
         tabix::index_file(path, &Conf::VCF, if tbi { 0 } else { 14 }, threads)?;
     }
     Ok(())
+}
+
+fn view_bam(
+    input: &str,
+    mut out: Box<dyn Write + Send>,
+    threads: usize,
+    regions: &[String],
+    header_only: bool,
+    no_header: bool,
+) -> io::Result<()> {
+    use gc_io::bam;
+    let mut line = Vec::new();
+    if regions.is_empty() {
+        let mut r = bam::Reader::open(input, threads)?;
+        if !no_header {
+            out.write_all(&r.header.text)?;
+        }
+        if header_only {
+            return out.flush();
+        }
+        let mut rec = Vec::new();
+        while r.read_record(&mut rec)? {
+            line.clear();
+            bam::to_sam(&r.header, bam::Record(&rec), &mut line);
+            line.push(b'\n');
+            out.write_all(&line)?;
+        }
+    } else {
+        let mut r = bam::IndexedReader::open(input)?;
+        if !no_header {
+            out.write_all(&r.header.text)?;
+        }
+        let h = r.header.clone();
+        for reg in regions {
+            let (name, beg, end) = gc_io::index::tabix::parse_region(reg)?;
+            let Some(tid) = h.ref_id(&name) else { continue };
+            r.query(tid, beg, end, |b| {
+                line.clear();
+                bam::to_sam(&h, b, &mut line);
+                line.push(b'\n');
+                out.write_all(&line)
+            })?;
+        }
+    }
+    out.flush()
 }

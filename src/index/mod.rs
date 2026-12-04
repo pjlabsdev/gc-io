@@ -191,7 +191,9 @@ impl Index {
             if self.refs[t].bins.is_none() {
                 self.refs[t].bins = Some(KhMap::new());
             }
-            if is_mapped {
+            // htslib 1.19 trägt auch platzierte unkartierte Reads in die lineare Liste
+            // ein (gemessen: 1000G-BAM chr20, Fenster 2818).
+            {
                 if beg < 0 {
                     beg = 0;
                 }
