@@ -1,6 +1,27 @@
 //! VCF-Kopf: Meta-Zeilen lesen, Wörterbücher wie htslib (`IDX`) aufbauen, Text erzeugen.
 
-use std::collections::HashMap;
+use std::collections::HashMap as StdMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Schneller Hasher für kurze Schlüssel (FNV-1a); SipHash kostete beim Kodieren ~5 %.
+#[derive(Default)]
+pub struct Fnv(u64);
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, b: &[u8]) {
+        let mut h = if self.0 == 0 { 0xcbf2_9ce4_8422_2325 } else { self.0 };
+        for &x in b {
+            h ^= x as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        self.0 = h;
+    }
+}
+
+pub type HashMap<K, V> = StdMap<K, V, BuildHasherDefault<Fnv>>;
 use std::io;
 
 use crate::fehler::{fehler, Code};

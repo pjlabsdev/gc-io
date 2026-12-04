@@ -223,6 +223,7 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
     }
     // INFO
     let mut n_info = 0u32;
+    let mut ints: Vec<i32> = Vec::new();
     if cols[7] != b"." && !cols[7].is_empty() {
         for kv in split(cols[7], b';') {
             if kv.is_empty() {
@@ -245,7 +246,10 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
             match (def.ty, v) {
                 (Type::Flag, _) | (_, None) => enc_size(out, 0, BT_NULL),
                 (Type::Integer, Some(v)) => {
-                    let vals: Vec<i32> = split(v, b',').map(|x| parse_i32(x).unwrap_or(I32_MISSING)).collect();
+                    let mut ib = std::mem::take(&mut ints);
+                    ib.clear();
+                    ib.extend(split(v, b',').map(|x| parse_i32(x).unwrap_or(I32_MISSING)));
+                    let vals = &ib;
                     if key == "END" {
                         if let Some(&e) = vals.first() {
                             if e != I32_MISSING && e > pos {
@@ -253,11 +257,16 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
                             }
                         }
                     }
-                    enc_vint(out, &vals);
+                    enc_vint(out, vals);
+                    ints = ib;
                 }
                 (Type::Float, Some(v)) => {
-                    let vals: Vec<u32> = split(v, b',').map(parse_f32).collect();
-                    enc_vfloat(out, &vals);
+                    if !v.contains(&b',') {
+                        enc_vfloat(out, &[parse_f32(v)]);
+                    } else {
+                        let vals: Vec<u32> = split(v, b',').map(parse_f32).collect();
+                        enc_vfloat(out, &vals);
+                    }
                 }
                 (_, Some(v)) => enc_vchar(out, v),
             }

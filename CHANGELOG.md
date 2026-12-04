@@ -14,3 +14,5 @@
 - BAI und CSI für BAM wie `samtools index` (`gc-io index x.bam`, `-c`): byte-gleich zu samtools 1.19 auf 1000G HG00096 chr20 (2,9 Mio Reads), 0,54 s (0,55 s).
 - BAM als SAM-Text und Regionen (`gc-io view x.bam [-r ...]`): byte-gleich zu `samtools view`; noch 2x langsamer (2,1 s statt 1,0 s, Formatieren auf einem Faden).
 - Index: auch platzierte unkartierte Reads gehen wie bei htslib in die lineare Liste.
+- FASTA mit FAI (`gc_io::fasta`, `gc-io faidx`): FAI byte-gleich zu samtools faidx (GRCh38 chr20).
+- Normalisieren wie `bcftools norm -f REF` (`gc-io norm`): links ausrichten und kürzen, Sortierpuffer wie bcftools; byte-gleich auf 6.575 künstlich rechts stehenden Indels/MNVs (chr20) und auf HG002 (4,05 Mio Zeilen, VCF und BCF). HG002 4 Fäden 6,9 s (bcftools 11,3 s); 1 Faden 23,8 s (offener Hebel: Kodieren).

@@ -8,7 +8,7 @@ use gc_io::bgzf;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "gc-io {}\n\nBefehle:\n  bgzip [-d] [-c] [-@ N] [-l STUFE] [DATEI]   BGZF packen/entpacken\n  tabix [-p vcf|bed|gff|sam] [-C] [-m MIN_SHIFT] [-@ N] DATEI     Index bauen\n  tabix [-h] [-H] DATEI REGION...                                 Bereiche lesen\n  view [-O v|z|b|u] [-o AUS] [-@ N] [-r REGION] [-h|-H] DATEI      VCF/BCF umwandeln (wie bcftools view)\n  index [-c|-t] [-@ N] DATEI                                      Index für VCF.gz (TBI/CSI) oder BCF (CSI)\n",
+        "gc-io {}\n\nBefehle:\n  bgzip [-d] [-c] [-@ N] [-l STUFE] [DATEI]   BGZF packen/entpacken\n  tabix [-p vcf|bed|gff|sam] [-C] [-m MIN_SHIFT] [-@ N] DATEI     Index bauen\n  tabix [-h] [-H] DATEI REGION...                                 Bereiche lesen\n  view [-O v|z|b|u] [-o AUS] [-@ N] [-r REGION] [-h|-H] DATEI      VCF/BCF umwandeln (wie bcftools view)\n  index [-c|-t] [-@ N] DATEI                                      Index für VCF.gz (TBI/CSI), BCF (CSI) oder BAM (BAI/CSI)\n  norm -f REF.fa [-O v|z|b|u] [-o AUS] [-@ N] DATEI                Varianten links ausrichten (wie bcftools norm)\n  faidx REF.fa                                                    FAI-Index bauen\n",
         gc_io::VERSION
     );
     ExitCode::from(2)
@@ -22,6 +22,8 @@ fn main() -> ExitCode {
         "tabix" => cmd_tabix(&args[1..]),
         "view" => cmd_view(&args[1..]),
         "index" => cmd_index(&args[1..]),
+        "norm" => cmd_norm(&args[1..]),
+        "faidx" => cmd_faidx(&args[1..]),
         "-h" | "--help" | "help" => return usage(),
         "--version" => {
             println!("gc-io {}", gc_io::VERSION);
@@ -374,4 +376,69 @@ fn view_bam(
         }
     }
     out.flush()
+}
+
+fn cmd_faidx(args: &[String]) -> io::Result<()> {
+    let p = args.first().ok_or_else(|| io::Error::other("FASTA fehlt"))?;
+    let e = gc_io::fasta::build_fai(File::open(p)?)?;
+    std::fs::write(format!("{p}.fai"), gc_io::fasta::fai_text(&e))
+}
+
+fn cmd_norm(args: &[String]) -> io::Result<()> {
+    use gc_io::vcf::{OutFmt, Reader, Writer};
+    let mut fmt = OutFmt::V;
+    let mut out_path: Option<String> = None;
+    let mut threads = 1usize;
+    let mut fasta = None;
+    let mut input = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-f" | "--fasta-ref" => {
+                i += 1;
+                fasta = Some(args[i].clone());
+            }
+            s if s.starts_with("-O") && s.len() == 3 => {
+                fmt = match &s[2..] {
+                    "z" => OutFmt::Z,
+                    "b" => OutFmt::B,
+                    "u" => OutFmt::U,
+                    _ => OutFmt::V,
+                };
+            }
+            "-O" | "--output-type" => {
+                i += 1;
+                fmt = match args[i].chars().next() {
+                    Some('z') => OutFmt::Z,
+                    Some('b') => OutFmt::B,
+                    Some('u') => OutFmt::U,
+                    _ => OutFmt::V,
+                };
+            }
+            "-o" | "--output" => {
+                i += 1;
+                out_path = Some(args[i].clone());
+            }
+            "-@" | "--threads" => {
+                i += 1;
+                threads = args[i].parse().map_err(io::Error::other)?;
+            }
+            "--no-version" => {}
+            s => input = Some(s.to_string()),
+        }
+        i += 1;
+    }
+    let fasta_path = fasta.ok_or_else(|| io::Error::other("-f REF.fa fehlt"))?;
+    gc_io::fasta::Fasta::open(&fasta_path)?;
+    let input = input.ok_or_else(|| io::Error::other("Eingabe fehlt"))?;
+    let sink: Box<dyn Write + Send> = match &out_path {
+        Some(p) if p != "-" => Box::new(BufWriter::with_capacity(1 << 20, File::create(p)?)),
+        _ => Box::new(BufWriter::with_capacity(1 << 20, io::stdout())),
+    };
+    let mut r = Reader::open(&input, threads.max(1))?;
+    let mut w = Writer::new(sink, r.header.clone(), fmt, threads.max(1), bgzf::DEFAULT_LEVEL)?;
+    let st = gc_io::vcf::norm::run(&mut r, &mut w, std::path::Path::new(&fasta_path), threads)?;
+    w.finish()?;
+    eprintln!("Lines   total/split/joined/realigned/skipped:\t{}/0/0/{}/{}", st.total, st.realigned, st.skipped);
+    Ok(())
 }

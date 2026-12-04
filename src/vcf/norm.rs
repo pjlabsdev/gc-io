@@ -1,0 +1,397 @@
+//! Varianten normalisieren wie `bcftools norm -f REF` (1.19): links ausrichten,
+//! gemeinsame Basen kürzen, Ausgabe nach Position sortiert.
+
+use std::collections::VecDeque;
+use std::io;
+
+use crate::fasta::Fasta;
+use crate::fehler::{fehler, Code};
+
+/// Fensterlänge nach links beim Auffüllen (bcftools `--aln-win`... intern 100).
+const ALN_WIN: u64 = 100;
+/// Puffer für das Umsortieren (bcftools `--site-win`, Vorgabe 1000).
+pub const SITE_WIN: i64 = 1000;
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Stats {
+    pub total: u64,
+    pub realigned: u64,
+    pub skipped: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Unchanged,
+    Changed,
+    /// Symbolisch, `*`, N/IUPAC im ALT oder doppelte Allele: unverändert ausgegeben.
+    Skip,
+}
+
+fn iupac_to_n(c: u8) -> u8 {
+    match c.to_ascii_uppercase() {
+        b'A' | b'C' | b'G' | b'T' | b'N' => c,
+        _ => b'N',
+    }
+}
+
+fn has_non_acgtn(s: &[u8]) -> bool {
+    s.iter().any(|c| !matches!(c.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T' | b'N'))
+}
+
+/// Normalisiert ein Allel-Set an `pos` (0-basiert). Ändert `pos` und `als`.
+pub fn realign(fa: &mut Fasta, rid: usize, pos: &mut u64, als: &mut [Vec<u8>]) -> io::Result<Outcome> {
+    let reflen = als[0].len() as u64;
+    let mut r = if let Some(s) = fa.cached(rid) {
+        s[(*pos as usize).min(s.len())..((*pos + reflen) as usize).min(s.len())].to_vec()
+    } else {
+        fa.fetch(rid, *pos, *pos + reflen)?
+    };
+    r.make_ascii_uppercase();
+    for c in r.iter_mut() {
+        *c = iupac_to_n(*c);
+    }
+    for c in als[0].iter_mut() {
+        *c = iupac_to_n(*c);
+    }
+    if !r.eq_ignore_ascii_case(&als[0]) {
+        return Err(fehler(
+            Code::F001,
+            format!(
+                "REF passt nicht zur Referenz an Position {}: FASTA '{}' gegen VCF '{}'",
+                *pos + 1,
+                String::from_utf8_lossy(&r),
+                String::from_utf8_lossy(&als[0])
+            ),
+        ));
+    }
+    if als.len() == 1 {
+        return Ok(Outcome::Unchanged);
+    }
+    for i in 0..als.len() {
+        let a = &als[i];
+        if a.first() == Some(&b'<') || a.first() == Some(&b'*') || has_non_acgtn(a) {
+            return Ok(Outcome::Skip);
+        }
+        if i > 0 && a.len() == als[0].len() && a.eq_ignore_ascii_case(&als[0]) {
+            return Ok(Outcome::Skip);
+        }
+    }
+    let ori_pos = *pos;
+    let ori_ref = als[0].clone();
+    // rechts kürzen
+    loop {
+        let last0 = als[0][als[0].len() - 1].to_ascii_uppercase();
+        let mut min_len = als[0].len();
+        let mut same = true;
+        for a in als[1..].iter() {
+            if a[a.len() - 1].to_ascii_uppercase() != last0 {
+                same = false;
+                break;
+            }
+            min_len = min_len.min(a.len());
+        }
+        if !same {
+            break;
+        }
+        if min_len <= 1 && *pos == 0 {
+            break;
+        }
+        let mut pad = false;
+        for a in als.iter_mut() {
+            a.pop();
+            if a.is_empty() {
+                pad = true;
+            }
+        }
+        if pad {
+            let npad = (*pos).min(ALN_WIN);
+            let mut add = if let Some(s) = fa.cached(rid) {
+                s[(*pos - npad) as usize..*pos as usize].to_vec()
+            } else {
+                fa.fetch(rid, *pos - npad, *pos)?
+            };
+            for c in add.iter_mut() {
+                *c = iupac_to_n(*c);
+            }
+            for a in als.iter_mut() {
+                let mut v = add.clone();
+                v.extend_from_slice(a);
+                *a = v;
+            }
+            *pos -= npad;
+        }
+    }
+    // links kürzen (bcftools vergleicht hier mit Groß-/Kleinschreibung)
+    let mut ntrim = 0usize;
+    loop {
+        let mut min_len = als[0].len() - ntrim;
+        let mut same = true;
+        for a in als[1..].iter() {
+            if als[0][ntrim] != a[ntrim] {
+                same = false;
+                break;
+            }
+            min_len = min_len.min(a.len() - ntrim);
+        }
+        if !same || min_len <= 1 {
+            break;
+        }
+        ntrim += 1;
+    }
+    if ntrim > 0 {
+        for a in als.iter_mut() {
+            a.drain(..ntrim);
+        }
+        *pos += ntrim as u64;
+    }
+    if ori_pos == *pos && als[0].eq_ignore_ascii_case(&ori_ref) {
+        return Ok(Outcome::Unchanged);
+    }
+    Ok(Outcome::Changed)
+}
+
+/// Puffer, der Zeilen nach Position sortiert ausgibt (stabil wie bcftools).
+pub struct SortBuf {
+    buf: VecDeque<(usize, i64, Vec<u8>)>,
+}
+
+impl Default for SortBuf {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SortBuf {
+    pub fn new() -> Self {
+        SortBuf { buf: VecDeque::new() }
+    }
+
+    /// Fügt eine Zeile ein; gibt Zeilen aus, die sicher vor allen späteren liegen.
+    pub fn push(&mut self, rid: usize, pos: i64, line: Vec<u8>, out: &mut impl FnMut(Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+        if let Some(b) = self.buf.back() {
+            if b.0 != rid {
+                self.flush(out)?;
+            }
+        }
+        // stabil einsortieren: hinter alle mit pos <= neue pos
+        let mut i = self.buf.len();
+        while i > 0 && self.buf[i - 1].1 > pos {
+            i -= 1;
+        }
+        self.buf.insert(i, (rid, pos, line));
+        let max = self.buf.back().map(|b| b.1).unwrap_or(pos).max(pos);
+        while let Some(f) = self.buf.front() {
+            if f.1 + SITE_WIN < max {
+                let (_, _, l) = self.buf.pop_front().unwrap();
+                out(l)?;
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn flush(&mut self, out: &mut impl FnMut(Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+        while let Some((_, _, l)) = self.buf.pop_front() {
+            out(l)?;
+        }
+        Ok(())
+    }
+}
+
+/// Normalisiert eine VCF-Zeile (Text). Gibt (rid, neue 0-basierte Position, neue Zeile,
+/// Ergebnis) zurück.
+pub fn norm_line(fa: &mut Fasta, line: &[u8]) -> io::Result<(usize, i64, Vec<u8>, Outcome)> {
+    let mut f: Vec<&[u8]> = line.splitn(6, |&c| c == b'\t').collect();
+    if f.len() < 6 {
+        return Err(fehler(Code::V002, "zu wenige Spalten"));
+    }
+    let chrom = std::str::from_utf8(f[0]).unwrap_or("");
+    let rid = fa.id(chrom).ok_or_else(|| fehler(Code::F001, format!("{chrom} fehlt in der Referenz")))?;
+    let pos1: i64 = std::str::from_utf8(f[1]).ok().and_then(|s| s.parse().ok()).ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))?;
+    let mut pos = (pos1 - 1).max(0) as u64;
+    let mut als: Vec<Vec<u8>> = vec![f[3].to_vec()];
+    if f[4] != b"." {
+        als.extend(f[4].split(|&c| c == b',').map(|a| a.to_vec()));
+    }
+    let res = realign(fa, rid, &mut pos, &mut als)?;
+    if res != Outcome::Changed {
+        return Ok((rid, pos1 - 1, line.to_vec(), res));
+    }
+    let p = (pos + 1).to_string();
+    let alt: Vec<u8> = als[1..].join(&b","[..]);
+    f[1] = p.as_bytes();
+    f[3] = &als[0];
+    f[4] = &alt;
+    let out = f.join(&b"\t"[..]);
+    Ok((rid, pos as i64, out, res))
+}
+
+/// Normalisiert alle Zeilen von `r` nach `w` auf `threads` Fäden. Ausgabe byte-gleich zum
+/// Weg Zeile für Zeile (gleiche Sortierung, gleiche htslib-Formatierung).
+pub fn run(
+    r: &mut super::Reader,
+    w: &mut super::Writer,
+    fasta: &std::path::Path,
+    threads: usize,
+) -> io::Result<Stats> {
+    use super::{bcf, OutFmt};
+    use std::collections::BTreeMap;
+    use std::sync::mpsc::sync_channel;
+    use std::sync::{Arc, Mutex};
+    const BATCH: usize = 4096;
+    let threads = threads.max(1);
+    let snap = Arc::new(w.header.clone());
+    let fmt = w.format();
+    // Ergebnis je Zeile: (rid, pos, fertige Bytes oder None = seriell nachbearbeiten, Ergebnis)
+    // (rid, pos, Start, Ende in den Paketbytes, seriell nachbearbeiten, Ergebnis)
+    type Item = (usize, i64, usize, usize, bool, Outcome);
+    type Res = (Vec<u8>, Vec<Item>);
+    let mut st = Stats::default();
+    std::thread::scope(|sc| -> io::Result<()> {
+        let (job_tx, job_rx) = sync_channel::<(u64, Vec<u8>)>(threads * 2);
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let (res_tx, res_rx) = sync_channel::<(u64, io::Result<Res>)>(threads * 2);
+        for _ in 0..threads {
+            let job_rx = Arc::clone(&job_rx);
+            let res_tx = res_tx.clone();
+            let snap = Arc::clone(&snap);
+            sc.spawn(move || {
+                let mut fa = match Fasta::open(fasta) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = res_tx.send((0, Err(e)));
+                        return;
+                    }
+                };
+                let mut h = (*snap).clone();
+                let mut rec = Vec::new();
+                loop {
+                    let job = { job_rx.lock().unwrap().recv() };
+                    let Ok((seq, lines)) = job else { return };
+                    // Alles eines Pakets in einem Puffer: Speicher wird im selben Faden
+                    // angelegt und freigegeben (glibc-free über Fäden kostete ~10 %).
+                    let mut items = Vec::with_capacity(BATCH);
+                    let mut data = Vec::with_capacity(lines.len() + lines.len() / 4);
+                    let mut res = Ok(());
+                    for l in lines.split(|&c| c == b'\n') {
+                        if l.is_empty() {
+                            continue;
+                        }
+                        let (rid, pos, nl, oc) = match norm_line(&mut fa, l) {
+                            Ok(x) => x,
+                            Err(e) => {
+                                res = Err(e);
+                                break;
+                            }
+                        };
+                        let (nd, nc) = (h.dict.len(), h.contigs.len());
+                        let start = data.len();
+                        let serial = match bcf::encode(&mut h, &nl, &mut rec) {
+                            Err(e) => {
+                                res = Err(e);
+                                break;
+                            }
+                            Ok(()) if h.dict.len() != nd || h.contigs.len() != nc => {
+                                h = (*snap).clone();
+                                data.extend_from_slice(&nl);
+                                true
+                            }
+                            Ok(()) => {
+                                match fmt {
+                                    OutFmt::B | OutFmt::U => data.extend_from_slice(&rec),
+                                    _ => {
+                                        let ls = u32::from_le_bytes(rec[0..4].try_into().unwrap()) as usize;
+                                        if let Err(e) = bcf::decode(&h, &rec[8..8 + ls], &rec[8 + ls..], &mut data) {
+                                            res = Err(e);
+                                            break;
+                                        }
+                                        data.push(b'\n');
+                                    }
+                                }
+                                false
+                            }
+                        };
+                        items.push((rid, pos, start, data.len(), serial, oc));
+                    }
+                    if res_tx.send((seq, res.map(|_| (data, items)))).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(res_tx);
+        let stats = &mut st;
+        let writer = sc.spawn(move || -> io::Result<()> {
+            let mut pending = BTreeMap::new();
+            let mut next = 0u64;
+            let mut sb = SortBuf::new();
+            // In den Sortierpuffer kommen fertige Bytes oder (Markierung, Zeile) für den
+            // seriellen Weg; beides wird in Ausgabereihenfolge geschrieben.
+            let mut emit = |b: Vec<u8>| -> io::Result<()> {
+                if b.first() == Some(&0xff) {
+                    w.write_line_htslib(&b[1..])
+                } else {
+                    w.write_raw(&b)
+                }
+            };
+            while let Ok((seq, r)) = res_rx.recv() {
+                pending.insert(seq, r);
+                while let Some(r) = pending.remove(&next) {
+                    let (data, items) = r?;
+                    for (rid, pos, a, b, serial, oc) in items {
+                        stats.total += 1;
+                        if oc == Outcome::Changed {
+                            stats.realigned += 1;
+                        }
+                        let mut v = Vec::with_capacity(b - a + 1);
+                        if serial {
+                            v.push(0xff);
+                        }
+                        v.extend_from_slice(&data[a..b]);
+                        sb.push(rid, pos, v, &mut emit)?;
+                    }
+                    next += 1;
+                }
+            }
+            sb.flush(&mut emit)
+        });
+        let mut seq = 0u64;
+        let mut batch = Vec::with_capacity(BATCH * 1024);
+        let mut nb = 0usize;
+        let mut line = Vec::new();
+        let mut read_err = None;
+        loop {
+            match r.read_line(&mut line) {
+                Ok(true) => {
+                    batch.extend_from_slice(&line);
+                    batch.push(b'\n');
+                    nb += 1;
+                    if nb >= BATCH {
+                        nb = 0;
+                        let b = std::mem::replace(&mut batch, Vec::with_capacity(BATCH * 1024));
+                        if job_tx.send((seq, b)).is_err() {
+                            break;
+                        }
+                        seq += 1;
+                    }
+                }
+                Ok(false) => break,
+                Err(e) => {
+                    read_err = Some(e);
+                    break;
+                }
+            }
+        }
+        if read_err.is_none() && !batch.is_empty() {
+            let _ = job_tx.send((seq, batch));
+        }
+        drop(job_tx);
+        let wr = writer.join().map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+        if let Some(e) = read_err {
+            return Err(e);
+        }
+        wr
+    })?;
+    Ok(st)
+}

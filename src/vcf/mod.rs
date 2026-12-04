@@ -8,6 +8,7 @@
 
 pub mod bcf;
 pub mod header;
+pub mod norm;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -369,19 +370,35 @@ impl Writer {
         }
     }
 
+    /// Schreibt eine VCF-Zeile so, wie htslib sie formatiert (über BCF kodiert und
+    /// zurückgewandelt); so wird die Ausgabe byte-gleich zu bcftools-Befehlen.
+    pub fn write_line_htslib(&mut self, line: &[u8]) -> io::Result<()> {
+        let mut b = std::mem::take(&mut self.buf);
+        bcf::encode(&mut self.header, line, &mut b)?;
+        let r = self.write_bcf(&b);
+        self.buf = b;
+        r
+    }
+
+    /// Schreibt fertige Bytes (VCF-Zeilen mit Zeilenende oder BCF-Datensätze) direkt.
+    pub fn write_raw(&mut self, b: &[u8]) -> io::Result<()> {
+        self.sink().write_all(b)
+    }
+
+    pub fn format(&self) -> OutFmt {
+        self.fmt
+    }
+
     /// Schreibt einen BCF-Datensatz (mit Längenfeldern) aus demselben Kopf.
     pub fn write_bcf(&mut self, rec: &[u8]) -> io::Result<()> {
         match self.fmt {
             OutFmt::B | OutFmt::U => self.sink().write_all(rec),
             OutFmt::V | OutFmt::Z => {
                 let ls = u32::from_le_bytes(rec[0..4].try_into().unwrap()) as usize;
-                let mut b = std::mem::take(&mut self.buf);
-                b.clear();
+                let mut b = Vec::new();
                 bcf::decode(&self.header, &rec[8..8 + ls], &rec[8 + ls..], &mut b)?;
                 b.push(b'\n');
-                self.sink().write_all(&b)?;
-                self.buf = b;
-                Ok(())
+                self.sink().write_all(&b)
             }
         }
     }

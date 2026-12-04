@@ -4,10 +4,12 @@
 //! - [`bgzf`]: BGZF lesen und schreiben, mehrfädig, virtuelle Offsets.
 //! - [`index`]: TBI, CSI und BAI bauen, lesen und abfragen; Tabix für Textformate.
 //! - [`vcf`]: VCF, VCF.gz und BCF lesen und schreiben, BCF-Index.
+//! - [`fasta`]: FASTA mit FAI-Index.
 //! - [`fehler`]: stabile Fehlercodes (`GCIO-…`).
 
 pub mod bam;
 pub mod bgzf;
+pub mod fasta;
 pub mod fehler;
 pub mod index;
 pub mod vcf;
