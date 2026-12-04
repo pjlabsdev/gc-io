@@ -131,13 +131,16 @@ fn read_block<'a>(d: &'a [u8], p: &mut usize, crc: bool) -> io::Result<RawBlock<
 fn uncompress(b: &RawBlock) -> io::Result<Vec<u8>> {
     let out = match b.method {
         0 => b.data.to_vec(),
-        1 => {
-            let mut o = Vec::with_capacity(b.raw_size);
-            flate2::read::MultiGzDecoder::new(b.data)
-                .read_to_end(&mut o)
-                .map_err(|_| kaputt("gzip-Block nicht entpackbar"))?;
-            o
-        }
+        1 => match crate::inflate::gunzip_bekannt(b.data, b.raw_size) {
+            Some(o) if std::env::var("GCIO_INFLATE").as_deref() != Ok("0") => o,
+            _ => {
+                let mut o = Vec::with_capacity(b.raw_size);
+                flate2::read::MultiGzDecoder::new(b.data)
+                    .read_to_end(&mut o)
+                    .map_err(|_| kaputt("gzip-Block nicht entpackbar"))?;
+                o
+            }
+        },
         4 => rans::uncompress(b.data)?,
         2 => {
             let mut o = Vec::with_capacity(b.raw_size);

@@ -97,8 +97,32 @@ fn bsize_from_extra(mut x: &[u8]) -> Option<usize> {
     None
 }
 
+/// Entpacker für BGZF-Blöcke: eigener Deflate-Weg ([`crate::inflate`]), mit
+/// `GCIO_INFLATE=0` der bisherige Weg über zlib-rs.
+pub struct Entpacker {
+    eigen: Option<crate::inflate::Inflater>,
+    z: Decompress,
+}
+
+impl Default for Entpacker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Entpacker {
+    pub fn new() -> Self {
+        let eigen = (std::env::var("GCIO_INFLATE").as_deref() != Ok("0"))
+            .then(crate::inflate::Inflater::new);
+        Entpacker {
+            eigen,
+            z: Decompress::new(false),
+        }
+    }
+}
+
 /// Entpackt einen rohen Block nach `out` und prüft Länge und CRC32.
-pub fn inflate_block(block: &[u8], out: &mut Vec<u8>, dec: &mut Decompress) -> io::Result<()> {
+pub fn inflate_block(block: &[u8], out: &mut Vec<u8>, dec: &mut Entpacker) -> io::Result<()> {
     let xlen = u16::from_le_bytes([block[10], block[11]]) as usize;
     let n = block.len();
     let cdata = &block[12 + xlen..n - 8];
@@ -107,17 +131,31 @@ pub fn inflate_block(block: &[u8], out: &mut Vec<u8>, dec: &mut Decompress) -> i
     if isize > MAX_BLOCK {
         return Err(fehler(Code::B003, format!("ISIZE {isize} zu groß")));
     }
-    out.clear();
-    out.resize(isize, 0);
-    dec.reset(false);
-    let st = dec
-        .decompress(cdata, out, FlushDecompress::Finish)
-        .map_err(|e| fehler(Code::B003, e))?;
-    if st != Status::StreamEnd || dec.total_out() as usize != isize {
-        return Err(fehler(
-            Code::B003,
-            format!("Länge {} statt ISIZE {isize}", dec.total_out()),
-        ));
+    if let Some(inf) = dec.eigen.as_mut() {
+        // Kein Nullen nötig: der Entpacker schreibt genau `isize` Bytes oder meldet einen Fehler.
+        if out.len() < isize {
+            out.resize(isize, 0);
+        } else {
+            out.truncate(isize);
+        }
+        inf.inflate(cdata, out).map(|_| ()).map_err(|e| {
+            out.clear();
+            fehler(Code::B003, format!("Deflate-Daten ungültig ({e:?})"))
+        })?;
+    } else {
+        out.clear();
+        out.resize(isize, 0);
+        let z = &mut dec.z;
+        z.reset(false);
+        let st = z
+            .decompress(cdata, out, FlushDecompress::Finish)
+            .map_err(|e| fehler(Code::B003, e))?;
+        if st != Status::StreamEnd || z.total_out() as usize != isize {
+            return Err(fehler(
+                Code::B003,
+                format!("Länge {} statt ISIZE {isize}", z.total_out()),
+            ));
+        }
     }
     if crc32fast::hash(out) != crc {
         return Err(fehler(Code::B004, "CRC32 falsch"));
@@ -170,7 +208,7 @@ pub struct Reader<R> {
     pos: usize,
     block_coff: u64,
     next_coff: u64,
-    dec: Decompress,
+    dec: Entpacker,
     eof: bool,
     file_pos: u64,
     prev_empty: bool,
@@ -185,7 +223,7 @@ impl<R: Read> Reader<R> {
             pos: 0,
             block_coff: 0,
             next_coff: 0,
-            dec: Decompress::new(false),
+            dec: Entpacker::new(),
             eof: false,
             file_pos: 0,
             prev_empty: false,
@@ -446,7 +484,7 @@ impl MtReader {
             let res_tx = res_tx.clone();
             let rec_rx = Arc::clone(&rec_rx);
             handles.push(std::thread::spawn(move || {
-                let mut dec = Decompress::new(false);
+                let mut dec = Entpacker::new();
                 loop {
                     let job = { job_rx.lock().unwrap().recv() };
                     let Ok((seq, job)) = job else { return };
