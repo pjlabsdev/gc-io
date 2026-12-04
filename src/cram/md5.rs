@@ -17,30 +17,46 @@ const K: [u32; 64] = [
     0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
 ];
 
+#[inline(always)]
+fn schritt(a: u32, b: u32, f: u32, k: u32, m: u32, s: u32) -> u32 {
+    b.wrapping_add(
+        a.wrapping_add(f)
+            .wrapping_add(k)
+            .wrapping_add(m)
+            .rotate_left(s),
+    )
+}
+
 fn block(h: &mut [u32; 4], c: &[u8]) {
     let mut m = [0u32; 16];
     for (i, w) in m.iter_mut().enumerate() {
         *w = u32::from_le_bytes(c[4 * i..4 * i + 4].try_into().unwrap());
     }
     let (mut a, mut b, mut cc, mut d) = (h[0], h[1], h[2], h[3]);
-    for i in 0..64 {
-        let (f, g) = match i / 16 {
-            0 => ((b & cc) | (!b & d), i),
-            1 => ((d & b) | (!d & cc), (5 * i + 1) % 16),
-            2 => (b ^ cc ^ d, (3 * i + 5) % 16),
-            _ => (cc ^ (b | !d), (7 * i) % 16),
+    macro_rules! runde {
+        ($lo:expr, $f:expr, $g:expr) => {
+            for i in $lo..$lo + 16 {
+                let f = $f(b, cc, d);
+                let n = schritt(a, b, f, K[i], m[$g(i)], S[i]);
+                a = d;
+                d = cc;
+                cc = b;
+                b = n;
+            }
         };
-        let t = d;
-        d = cc;
-        cc = b;
-        b = b.wrapping_add(
-            a.wrapping_add(f)
-                .wrapping_add(K[i])
-                .wrapping_add(m[g])
-                .rotate_left(S[i]),
-        );
-        a = t;
     }
+    runde!(0, |b: u32, c: u32, d: u32| (b & c) | (!b & d), |i: usize| i);
+    runde!(
+        16,
+        |b: u32, c: u32, d: u32| (d & b) | (!d & c),
+        |i: usize| (5 * i + 1) & 15
+    );
+    runde!(32, |b: u32, c: u32, d: u32| b ^ c ^ d, |i: usize| (3 * i
+        + 5)
+        & 15);
+    runde!(48, |b: u32, c: u32, d: u32| c ^ (b | !d), |i: usize| (7
+        * i)
+        & 15);
     h[0] = h[0].wrapping_add(a);
     h[1] = h[1].wrapping_add(b);
     h[2] = h[2].wrapping_add(cc);

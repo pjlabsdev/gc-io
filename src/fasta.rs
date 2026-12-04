@@ -195,8 +195,29 @@ impl Fasta {
         let mut raw = vec![0u8; (b - a) as usize];
         self.f.seek(SeekFrom::Start(a))?;
         self.f.read_exact(&mut raw)?;
-        raw.retain(|&c| c != b'\n' && c != b'\r');
-        Ok(raw)
+        // Zeilenweise kopieren: die erste Zeile endet nach `lb - beg % lb` Basen,
+        // danach folgen je `lw - lb` Zeilenend-Bytes und `lb` Basen.
+        let n = (end - beg) as usize;
+        if lw == lb || raw.len() == n {
+            raw.truncate(n);
+            return Ok(raw);
+        }
+        let mut out = Vec::with_capacity(n);
+        let mut p = 0usize;
+        let mut take = ((lb - beg % lb) as usize).min(n);
+        while out.len() < n {
+            let t = take.min(n - out.len()).min(raw.len().saturating_sub(p));
+            if t == 0 {
+                return Err(fehler(
+                    Code::F001,
+                    format!("{}: FASTA passt nicht zum FAI", e.name),
+                ));
+            }
+            out.extend_from_slice(&raw[p..p + t]);
+            p += t + (lw - lb) as usize;
+            take = lb as usize;
+        }
+        Ok(out)
     }
 
     /// Lädt eine ganze Sequenz in den Zwischenspeicher (schnell bei vielen Abfragen).
