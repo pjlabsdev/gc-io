@@ -492,7 +492,8 @@ fn sam_parallel(
                     paket.extend_from_slice(&(rec.len() as u32).to_le_bytes());
                     paket.extend_from_slice(&rec);
                     if paket.len() >= PAKET {
-                        let p = std::mem::replace(&mut paket, Vec::with_capacity(PAKET + (1 << 16)));
+                        let p =
+                            std::mem::replace(&mut paket, Vec::with_capacity(PAKET + (1 << 16)));
                         if job_tx.send((seq, p)).is_err() {
                             break;
                         }
