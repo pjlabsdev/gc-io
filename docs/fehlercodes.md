@@ -15,6 +15,7 @@ Jede Fehlermeldung von gc-io beginnt mit einem stabilen Code. Die Nummern werden
 | GCIO-I003 | Region ungültig | Unbekanntes Chromosom oder Start nach Ende | Schreibweise der Region prüfen (`chr1:100-200`) |
 | GCIO-V001 | VCF-Kopf fehlt oder beschädigt | Keine `#CHROM`-Zeile oder fehlerhafte Meta-Zeile | Kopf der Datei prüfen |
 | GCIO-V002 | VCF-Datenzeile ungültig | Zu wenige Spalten, Position keine Zahl | Zeile in der Meldung prüfen |
+| GCIO-V003 | Anzahl Werte passt nicht zum Kopf | Beim Aufteilen mehrallelischer Stellen (`norm -m`) hat ein INFO- oder FORMAT-Feld mit Number=A, R oder G nicht so viele Werte, wie die Zeile Allele hat (bcftools bricht hier ebenso ab) | Feld in der genannten Zeile prüfen oder die Datei mit dem Werkzeug, das sie erzeugt hat, neu schreiben |
 | GCIO-C001 | BCF beschädigt | Falsche Magie, abgeschnittener Datensatz | Datei neu erzeugen |
 | GCIO-C002 | BCF-Feld nicht deklariert | INFO/FORMAT/FILTER oder Contig fehlt im Kopf | Fehlende Kopfzeile ergänzen |
 | GCIO-A001 | BAM beschädigt | Falsche Magie, abgeschnittener Datensatz | Datei neu erzeugen |

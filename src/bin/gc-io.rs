@@ -468,9 +468,23 @@ fn cmd_norm(args: &[String]) -> io::Result<()> {
     let mut threads = 1usize;
     let mut fasta = None;
     let mut input = None;
+    let mut split = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-m-" | "-m-any" | "-m-both" => split = true,
+            "-m" | "--multiallelics" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()) {
+                    Some("-") | Some("-any") | Some("-both") => split = true,
+                    Some(x) => {
+                        return Err(io::Error::other(format!(
+                            "-m {x} wird noch nicht unterstützt (nur -m- zum Aufteilen)"
+                        )))
+                    }
+                    None => return Err(io::Error::other("-m braucht einen Wert")),
+                }
+            }
             "-f" | "--fasta-ref" => {
                 i += 1;
                 fasta = Some(args[i].clone());
@@ -505,8 +519,12 @@ fn cmd_norm(args: &[String]) -> io::Result<()> {
         }
         i += 1;
     }
-    let fasta_path = fasta.ok_or_else(|| io::Error::other("-f REF.fa fehlt"))?;
-    gc_io::fasta::Fasta::open(&fasta_path)?;
+    if fasta.is_none() && !split {
+        return Err(io::Error::other("-f REF.fa oder -m- angeben"));
+    }
+    if let Some(f) = &fasta {
+        gc_io::fasta::Fasta::open(f)?;
+    }
     let input = input.ok_or_else(|| io::Error::other("Eingabe fehlt"))?;
     let sink: Box<dyn Write + Send> = match &out_path {
         Some(p) if p != "-" => Box::new(BufWriter::with_capacity(1 << 20, File::create(p)?)),
@@ -520,11 +538,17 @@ fn cmd_norm(args: &[String]) -> io::Result<()> {
         threads.max(1),
         bgzf::DEFAULT_LEVEL,
     )?;
-    let st = gc_io::vcf::norm::run(&mut r, &mut w, std::path::Path::new(&fasta_path), threads)?;
+    let st = gc_io::vcf::norm::run(
+        &mut r,
+        &mut w,
+        fasta.as_deref().map(std::path::Path::new),
+        split,
+        threads,
+    )?;
     w.finish()?;
     eprintln!(
-        "Lines   total/split/joined/realigned/skipped:\t{}/0/0/{}/{}",
-        st.total, st.realigned, st.skipped
+        "Lines   total/split/joined/realigned/skipped:\t{}/{}/0/{}/{}",
+        st.total, st.split, st.realigned, st.skipped
     );
     Ok(())
 }

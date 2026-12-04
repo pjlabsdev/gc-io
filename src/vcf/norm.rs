@@ -15,6 +15,8 @@ pub const SITE_WIN: i64 = 1000;
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Stats {
     pub total: u64,
+    /// Aufgeteilte mehrallelische Zeilen (`-m-`).
+    pub split: u64,
     pub realigned: u64,
     pub skipped: u64,
 }
@@ -246,12 +248,36 @@ pub fn norm_line(fa: &mut Fasta, line: &[u8]) -> io::Result<(usize, i64, Vec<u8>
     Ok((rid, pos as i64, out, res))
 }
 
+/// Ohne Referenz nur Position und Chromosom bestimmen (bcftools `norm -m` ohne `-f`).
+fn ohne_fasta_oder(
+    fa: Option<&mut Fasta>,
+    line: &[u8],
+) -> io::Result<(usize, i64, Vec<u8>, Outcome)> {
+    if let Some(fa) = fa {
+        return norm_line(fa, line);
+    }
+    let mut f = line.splitn(3, |&c| c == b'\t');
+    let chrom = f.next().unwrap_or(b"");
+    let pos1: i64 = f
+        .next()
+        .and_then(|p| std::str::from_utf8(p).ok())
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))?;
+    // Nur Gleichheit zählt (Chromosomwechsel leert den Sortierpuffer).
+    let mut rid = 0xcbf2_9ce4_8422_2325u64;
+    for &c in chrom {
+        rid = (rid ^ c as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    Ok((rid as usize, pos1 - 1, line.to_vec(), Outcome::Unchanged))
+}
+
 /// Normalisiert alle Zeilen von `r` nach `w` auf `threads` Fäden. Ausgabe byte-gleich zum
 /// Weg Zeile für Zeile (gleiche Sortierung, gleiche htslib-Formatierung).
 pub fn run(
     r: &mut super::Reader,
     w: &mut super::Writer,
-    fasta: &std::path::Path,
+    fasta: Option<&std::path::Path>,
+    split: bool,
     threads: usize,
 ) -> io::Result<Stats> {
     use super::{bcf, OutFmt};
@@ -263,8 +289,9 @@ pub fn run(
     let snap = Arc::new(w.header.clone());
     let fmt = w.format();
     // Ergebnis je Zeile: (rid, pos, fertige Bytes oder None = seriell nachbearbeiten, Ergebnis)
-    // (rid, pos, Start, Ende in den Paketbytes, seriell nachbearbeiten, Ergebnis)
-    type Item = (usize, i64, usize, usize, bool, Outcome);
+    // (rid, pos, Start, Ende in den Paketbytes, seriell nachbearbeiten, Ergebnis,
+    //  neue Eingabezeile, aufgeteilt)
+    type Item = (usize, i64, usize, usize, bool, Outcome, bool, bool);
     type Res = (Vec<u8>, Vec<Item>);
     let mut st = Stats::default();
     std::thread::scope(|sc| -> io::Result<()> {
@@ -276,13 +303,14 @@ pub fn run(
             let res_tx = res_tx.clone();
             let snap = Arc::clone(&snap);
             sc.spawn(move || {
-                let mut fa = match Fasta::open(fasta) {
+                let mut fa = match fasta.map(Fasta::open).transpose() {
                     Ok(f) => f,
                     Err(e) => {
                         let _ = res_tx.send((0, Err(e)));
                         return;
                     }
                 };
+                let mut teile: Vec<Vec<u8>> = Vec::new();
                 let mut h = (*snap).clone();
                 let mut rec = Vec::new();
                 loop {
@@ -293,51 +321,69 @@ pub fn run(
                     let mut items = Vec::with_capacity(BATCH);
                     let mut data = Vec::with_capacity(lines.len() + lines.len() / 4);
                     let mut res = Ok(());
-                    for l in lines.split(|&c| c == b'\n') {
+                    'zeilen: for l in lines.split(|&c| c == b'\n') {
                         if l.is_empty() {
                             continue;
                         }
-                        let (rid, pos, nl, oc) = match norm_line(&mut fa, l) {
-                            Ok(x) => x,
-                            Err(e) => {
-                                res = Err(e);
-                                break;
-                            }
-                        };
-                        let (nd, nc) = (h.dict.len(), h.contigs.len());
-                        let start = data.len();
-                        let serial = match bcf::encode(&mut h, &nl, &mut rec) {
-                            Err(e) => {
-                                res = Err(e);
-                                break;
-                            }
-                            Ok(()) if h.dict.len() != nd || h.contigs.len() != nc => {
-                                h = (*snap).clone();
-                                data.extend_from_slice(&nl);
-                                true
-                            }
-                            Ok(()) => {
-                                match fmt {
-                                    OutFmt::B | OutFmt::U => data.extend_from_slice(&rec),
-                                    _ => {
-                                        let ls = u32::from_le_bytes(rec[0..4].try_into().unwrap())
-                                            as usize;
-                                        if let Err(e) = bcf::decode(
-                                            &h,
-                                            &rec[8..8 + ls],
-                                            &rec[8 + ls..],
-                                            &mut data,
-                                        ) {
-                                            res = Err(e);
-                                            break;
-                                        }
-                                        data.push(b'\n');
-                                    }
+                        teile.clear();
+                        let geteilt = if split {
+                            match super::split::split_line(&snap, l, &mut teile) {
+                                Ok(g) => g,
+                                Err(e) => {
+                                    res = Err(e);
+                                    break;
                                 }
-                                false
                             }
+                        } else {
+                            false
                         };
-                        items.push((rid, pos, start, data.len(), serial, oc));
+                        if !geteilt {
+                            teile.push(l.to_vec());
+                        }
+                        for (ti, t) in teile.iter().enumerate() {
+                            let (rid, pos, nl, oc) = match ohne_fasta_oder(fa.as_mut(), t) {
+                                Ok(x) => x,
+                                Err(e) => {
+                                    res = Err(e);
+                                    break 'zeilen;
+                                }
+                            };
+                            let (nd, nc) = (h.dict.len(), h.contigs.len());
+                            let start = data.len();
+                            let serial = match bcf::encode(&mut h, &nl, &mut rec) {
+                                Err(e) => {
+                                    res = Err(e);
+                                    break 'zeilen;
+                                }
+                                Ok(()) if h.dict.len() != nd || h.contigs.len() != nc => {
+                                    h = (*snap).clone();
+                                    data.extend_from_slice(&nl);
+                                    true
+                                }
+                                Ok(()) => {
+                                    match fmt {
+                                        OutFmt::B | OutFmt::U => data.extend_from_slice(&rec),
+                                        _ => {
+                                            let ls =
+                                                u32::from_le_bytes(rec[0..4].try_into().unwrap())
+                                                    as usize;
+                                            if let Err(e) = bcf::decode(
+                                                &h,
+                                                &rec[8..8 + ls],
+                                                &rec[8 + ls..],
+                                                &mut data,
+                                            ) {
+                                                res = Err(e);
+                                                break 'zeilen;
+                                            }
+                                            data.push(b'\n');
+                                        }
+                                    }
+                                    false
+                                }
+                            };
+                            items.push((rid, pos, start, data.len(), serial, oc, ti == 0, geteilt));
+                        }
                     }
                     if res_tx.send((seq, res.map(|_| (data, items)))).is_err() {
                         return;
@@ -346,6 +392,9 @@ pub fn run(
             });
         }
         drop(res_tx);
+        // Nur die Arbeitsfäden halten den Empfänger: bricht der Schreibfaden mit Fehler ab,
+        // enden sie, und das Senden unten schlägt fehl statt ewig zu warten.
+        drop(job_rx);
         let stats = &mut st;
         let writer = sc.spawn(move || -> io::Result<()> {
             let mut pending = BTreeMap::new();
@@ -354,25 +403,31 @@ pub fn run(
             // In den Sortierpuffer kommen fertige Bytes oder (Markierung, Zeile) für den
             // seriellen Weg; beides wird in Ausgabereihenfolge geschrieben.
             let mut emit = |b: Vec<u8>| -> io::Result<()> {
-                if b.first() == Some(&0xff) {
+                // Erstes Byte ist immer die Markierung (1 = seriell kodieren, 0 = fertig).
+                // Früher nur 0xff bei seriell: BCF-Datensätze, deren Länge auf 0xff endet,
+                // landeten fälschlich im seriellen Weg (Abbruch "nur 1 Spalten").
+                if b[0] == 1 {
                     w.write_line_htslib(&b[1..])
                 } else {
-                    w.write_raw(&b)
+                    w.write_raw(&b[1..])
                 }
             };
             while let Ok((seq, r)) = res_rx.recv() {
                 pending.insert(seq, r);
                 while let Some(r) = pending.remove(&next) {
                     let (data, items) = r?;
-                    for (rid, pos, a, b, serial, oc) in items {
-                        stats.total += 1;
+                    for (rid, pos, a, b, serial, oc, neu, geteilt) in items {
+                        if neu {
+                            stats.total += 1;
+                            if geteilt {
+                                stats.split += 1;
+                            }
+                        }
                         if oc == Outcome::Changed {
                             stats.realigned += 1;
                         }
                         let mut v = Vec::with_capacity(b - a + 1);
-                        if serial {
-                            v.push(0xff);
-                        }
+                        v.push(u8::from(serial));
                         v.extend_from_slice(&data[a..b]);
                         sb.push(rid, pos, v, &mut emit)?;
                     }

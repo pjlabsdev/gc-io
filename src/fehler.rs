@@ -32,6 +32,8 @@ pub enum Code {
     V001,
     /// VCF: Datenzeile hat zu wenige Spalten oder eine ungültige Position.
     V002,
+    /// VCF: Anzahl Werte passt nicht zu Number=A/R/G (beim Aufteilen mehrallelischer Stellen).
+    V003,
     /// BCF: Magie, Kopf oder Datensatz beschädigt.
     C001,
     /// BCF: Feld oder Typ nicht im Kopf deklariert.
@@ -49,7 +51,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALLE: [Code; 18] = [
+    pub const ALLE: [Code; 19] = [
         Code::B001,
         Code::B002,
         Code::B003,
@@ -61,6 +63,7 @@ impl Code {
         Code::I003,
         Code::V001,
         Code::V002,
+        Code::V003,
         Code::C001,
         Code::C002,
         Code::A001,
@@ -83,6 +86,7 @@ impl Code {
             Code::I003 => "GCIO-I003",
             Code::V001 => "GCIO-V001",
             Code::V002 => "GCIO-V002",
+            Code::V003 => "GCIO-V003",
             Code::C001 => "GCIO-C001",
             Code::C002 => "GCIO-C002",
             Code::A001 => "GCIO-A001",

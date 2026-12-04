@@ -9,6 +9,7 @@
 pub mod bcf;
 pub mod header;
 pub mod norm;
+pub mod split;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
