@@ -13,7 +13,7 @@ In Entwicklung. Die Verfahren entstehen zuerst in Genome 4 und werden hierher au
 ## Plan
 
 - BGZF lesen und schreiben, mehrfädig
-- BAM und CRAM lesen, BAM schreiben (aus Genome 4 gc-bam)
+- BAM lesen und schreiben, CRAM 3.0 und 3.1 lesen (alle Codecs, byte-gleich zu samtools 1.19)
 - VCF/BCF, Tabix- und CSI-Index
 - Messung byte-gleich zu htslib, Tempo gegen samtools/bgzip
 

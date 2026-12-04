@@ -21,4 +21,4 @@ Jede Fehlermeldung von gc-io beginnt mit einem stabilen Code. Die Nummern werden
 | GCIO-F001 | Referenz passt nicht | FASTA fehlt, FAI fehlt oder passt nicht | `gc-io faidx` laufen lassen, Referenz prüfen |
 | GCIO-R001 | CRAM beschädigt | Datei abgeschnitten, CRC32 falsch oder Inhalt widersprüchlich | Datei neu erzeugen oder neu kopieren |
 | GCIO-R002 | Referenz passt nicht zur CRAM | Die FASTA ist eine andere Version als beim Schreiben (MD5 eines Slice weicht ab) | Die Referenz nehmen, mit der die CRAM geschrieben wurde (`@SQ M5` im Kopf vergleichen) |
-| GCIO-R003 | CRAM-Variante nicht unterstützt | Version, Kodierung oder Blockmethode (z. B. bzip2, lzma) fehlt noch | Meldung mit Version und Methode an PJ Labs; bis dahin mit samtools in BAM umwandeln |
+| GCIO-R003 | CRAM-Variante nicht unterstützt | Version oder Kodierung fehlt noch (z. B. CRAM 2.x/4.0); alle Blockmethoden von CRAM 3.0 und 3.1 werden gelesen | Meldung mit Version und Methode an PJ Labs; bis dahin mit samtools in BAM umwandeln |

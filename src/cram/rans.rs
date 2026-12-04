@@ -149,7 +149,9 @@ fn o0(d: &[u8], out_sz: usize) -> io::Result<Vec<u8>> {
             let m = r[k] & MASK;
             let c = sym[m as usize];
             let (s0, f0) = (start[c as usize], freq[c as usize]);
-            r[k] = f0.wrapping_mul(r[k] >> TF_SHIFT).wrapping_add(m - s0);
+            r[k] = f0
+                .wrapping_mul(r[k] >> TF_SHIFT)
+                .wrapping_add(m.wrapping_sub(s0));
             inp.renorm(&mut r[k]);
             out[i + k] = c;
         }

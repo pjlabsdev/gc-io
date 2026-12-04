@@ -4,9 +4,13 @@
 //! Die Datensätze kommen als rohe BAM-Datensätze (ohne `block_size`) heraus,
 //! damit alles, was mit [`crate::bam`] arbeitet, auch CRAM lesen kann.
 
+mod arith;
 mod codec;
+mod fqz;
 mod md5;
 mod rans;
+mod rans16;
+mod tok3;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -148,10 +152,11 @@ fn uncompress(b: &RawBlock) -> io::Result<Vec<u8>> {
                 .map_err(|_| kaputt("lzma-Block nicht entpackbar"))?;
             o
         }
-        5 => return Err(nicht_unterstuetzt("rANSNx16-Block (CRAM 3.1)")),
-        6 => return Err(nicht_unterstuetzt("arith-Block (CRAM 3.1)")),
-        7 => return Err(nicht_unterstuetzt("fqzcomp-Block (CRAM 3.1)")),
-        8 => return Err(nicht_unterstuetzt("tok3-Block (CRAM 3.1)")),
+        5 => rans16::uncompress(b.data, None)?,
+        6 => arith::uncompress(b.data, None)?,
+        7 => fqz::uncompress(b.data)?,
+        // Wie htslib: tok3 bestimmt die Länge selbst, keine Prüfung gegen raw_size.
+        8 => return tok3::uncompress(b.data),
         m => return Err(kaputt(&format!("unbekannte Blockmethode {m}"))),
     };
     if out.len() != b.raw_size {
@@ -1964,5 +1969,83 @@ mod tests {
         let mut p = 0;
         assert_eq!(ltf8(&[0x81, 0x00], &mut p).unwrap(), 256);
         assert!(itf8(&[0xC1, 0x00], &mut 0).is_err());
+    }
+
+    /// Alle komprimierten Blöcke der Testdateien (Methode, Rohgröße, Daten).
+    fn bloecke() -> Vec<(u8, usize, Vec<u8>)> {
+        let mut v = Vec::new();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cram");
+        for n in ["v30", "v31", "fast", "small", "archive", "arith"] {
+            let d = std::fs::read(dir.join(format!("{n}.cram"))).unwrap();
+            let mut r = &d[26..];
+            while let Some((_, body)) = read_container_hdr(&mut r, 3).unwrap() {
+                let mut p = 0;
+                while p < body.len() {
+                    let b = read_block(&body, &mut p, true).unwrap();
+                    if b.method != 0 {
+                        v.push((b.method, b.raw_size, b.data.to_vec()));
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    /// Entpacker aller Methoden mit verfälschten Daten: Fehler ja, Absturz nie.
+    #[test]
+    fn entpacker_robust_gegen_kaputte_bloecke() {
+        let bl = bloecke();
+        let mut methoden = [0usize; 9];
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        for (m, raw, data) in &bl {
+            methoden[*m as usize] += 1;
+            let ok = uncompress(&RawBlock {
+                method: *m,
+                ctype: 4,
+                id: 0,
+                raw_size: *raw,
+                data,
+            })
+            .unwrap_or_else(|e| panic!("Methode {m}: {e}"));
+            if *m != 8 {
+                assert_eq!(ok.len(), *raw);
+            }
+            // GCIO_FUZZ_N: mehr Durchläufe für lange Prüfungen (Vorgabe 200).
+            let runden: usize = std::env::var("GCIO_FUZZ_N")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(200);
+            for k in 0..runden {
+                let mut e = data.clone();
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                if e.is_empty() {
+                    break;
+                }
+                let pos = (x as usize) % e.len();
+                match k % 4 {
+                    0 => e[pos] ^= 1 << (x >> 61),
+                    1 => e[pos] = (x >> 32) as u8,
+                    2 => e.truncate(pos),
+                    _ => {
+                        let q = ((x >> 20) as usize) % e.len();
+                        e[pos] = 0xff;
+                        e[q] = 0;
+                    }
+                }
+                let _ = uncompress(&RawBlock {
+                    method: *m,
+                    ctype: 4,
+                    id: 0,
+                    raw_size: *raw,
+                    data: &e,
+                });
+            }
+        }
+        // Jede Methode außer roh kommt in den Testdaten vor (bis auf lzma 3).
+        for m in [1, 2, 4, 5, 6, 7, 8] {
+            assert!(methoden[m] > 0, "Methode {m} fehlt in den Testdaten");
+        }
     }
 }
