@@ -2,11 +2,13 @@
 //!
 //! - [`bgzf`]: BGZF lesen und schreiben, mehrfädig, virtuelle Offsets.
 //! - [`index`]: TBI, CSI und BAI bauen, lesen und abfragen; Tabix für Textformate.
+//! - [`vcf`]: VCF, VCF.gz und BCF lesen und schreiben, BCF-Index.
 //! - [`fehler`]: stabile Fehlercodes (`GCIO-…`).
 
 pub mod bgzf;
 pub mod fehler;
 pub mod index;
+pub mod vcf;
 
 /// Version der Bibliothek.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -139,7 +139,7 @@ impl Index {
             fmt,
             min_shift,
             n_lvls,
-            n_bins: ((1u64 << (3 * n_lvls + 3)) as u64 - 1) as u32 / 7,
+            n_bins: ((1u64 << (3 * n_lvls + 3)) - 1) as u32 / 7,
             refs,
             n_no_coor: 0,
             meta: Vec::new(),

@@ -8,7 +8,7 @@ use gc_io::bgzf;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "gc-io {}\n\nBefehle:\n  bgzip [-d] [-c] [-@ N] [-l STUFE] [DATEI]   BGZF packen/entpacken\n  tabix [-p vcf|bed|gff|sam] [-C] [-m MIN_SHIFT] [-@ N] DATEI     Index bauen\n  tabix [-h] [-H] DATEI REGION...                                 Bereiche lesen\n",
+        "gc-io {}\n\nBefehle:\n  bgzip [-d] [-c] [-@ N] [-l STUFE] [DATEI]   BGZF packen/entpacken\n  tabix [-p vcf|bed|gff|sam] [-C] [-m MIN_SHIFT] [-@ N] DATEI     Index bauen\n  tabix [-h] [-H] DATEI REGION...                                 Bereiche lesen\n  view [-O v|z|b|u] [-o AUS] [-@ N] [-r REGION] [-h|-H] DATEI      VCF/BCF umwandeln (wie bcftools view)\n  index [-c|-t] [-@ N] DATEI                                      Index für VCF.gz (TBI/CSI) oder BCF (CSI)\n",
         gc_io::VERSION
     );
     ExitCode::from(2)
@@ -20,6 +20,8 @@ fn main() -> ExitCode {
     let res = match cmd.as_str() {
         "bgzip" => cmd_bgzip(&args[1..]),
         "tabix" => cmd_tabix(&args[1..]),
+        "view" => cmd_view(&args[1..]),
+        "index" => cmd_index(&args[1..]),
         "-h" | "--help" | "help" => return usage(),
         "--version" => {
             println!("gc-io {}", gc_io::VERSION);
@@ -63,16 +65,15 @@ fn cmd_bgzip(args: &[String]) -> io::Result<()> {
         Some(p) if p != "-" => Box::new(File::open(p)?),
         _ => Box::new(io::stdin()),
     };
-    let out: Box<dyn Write + Send> = if stdout || input.is_none() {
-        Box::new(io::stdout())
-    } else {
-        let p = input.as_ref().unwrap();
+    let out: Box<dyn Write + Send> = if let (false, Some(p)) = (stdout, input.as_ref()) {
         let o = if decompress {
             p.strip_suffix(".gz").map(str::to_string).ok_or_else(|| io::Error::other("Endung .gz fehlt"))?
         } else {
             format!("{p}.gz")
         };
         Box::new(File::create(o)?)
+    } else {
+        Box::new(io::stdout())
     };
     let out = BufWriter::with_capacity(1 << 20, out);
     if decompress {
@@ -156,4 +157,163 @@ fn cmd_tabix(args: &[String]) -> io::Result<()> {
         }
     }
     out.flush()
+}
+
+fn cmd_view(args: &[String]) -> io::Result<()> {
+    use gc_io::vcf::{OutFmt, Reader, Writer};
+    let mut fmt = OutFmt::V;
+    let mut out_path: Option<String> = None;
+    let mut threads = 1usize;
+    let mut regions: Vec<String> = Vec::new();
+    let mut header_only = false;
+    let mut no_header = false;
+    let mut input = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-O" | "--output-type" => {
+                i += 1;
+                fmt = match args[i].chars().next() {
+                    Some('z') => OutFmt::Z,
+                    Some('b') => OutFmt::B,
+                    Some('u') => OutFmt::U,
+                    _ => OutFmt::V,
+                };
+            }
+            s if s.starts_with("-O") && s.len() == 3 => {
+                fmt = match &s[2..] {
+                    "z" => OutFmt::Z,
+                    "b" => OutFmt::B,
+                    "u" => OutFmt::U,
+                    _ => OutFmt::V,
+                };
+            }
+            "-o" | "--output" => {
+                i += 1;
+                out_path = Some(args[i].clone());
+            }
+            "-@" | "--threads" => {
+                i += 1;
+                threads = args[i].parse().map_err(io::Error::other)?;
+            }
+            "-r" | "--regions" => {
+                i += 1;
+                regions.extend(args[i].split(',').map(str::to_string));
+            }
+            "-h" | "--header-only" => header_only = true,
+            "-H" | "--no-header" => no_header = true,
+            "--no-version" => {}
+            s => input = Some(s.to_string()),
+        }
+        i += 1;
+    }
+    let input = input.ok_or_else(|| io::Error::other("Eingabe fehlt"))?;
+    let sink: Box<dyn Write + Send> = match &out_path {
+        Some(p) if p != "-" => Box::new(BufWriter::with_capacity(1 << 20, File::create(p)?)),
+        _ => Box::new(BufWriter::with_capacity(1 << 20, io::stdout())),
+    };
+    let rd_threads = threads.max(1);
+    let mut r = if input == "-" {
+        Reader::new(io::stdin(), rd_threads)?
+    } else {
+        Reader::open(&input, rd_threads)?
+    };
+    let mut w = if no_header {
+        Writer::new_headless(sink, r.header.clone(), fmt, threads.max(1), bgzf::DEFAULT_LEVEL)?
+    } else {
+        Writer::new(sink, r.header.clone(), fmt, threads.max(1), bgzf::DEFAULT_LEVEL)?
+    };
+    if header_only {
+        return w.finish();
+    }
+    if !regions.is_empty() {
+        use gc_io::index::tabix;
+        // Wie bcftools (regidx): Chromosomen in der Reihenfolge ihres ersten Auftretens in
+        // der Liste, darin nach Start sortiert; Überlappungen zusammenlegen, damit jeder
+        // Datensatz einmal kommt.
+        let mut regs: Vec<(usize, String, i64, i64)> = Vec::new();
+        let mut order: Vec<String> = Vec::new();
+        for reg in &regions {
+            let (name, beg, end) = tabix::parse_region(reg)?;
+            let t = match order.iter().position(|x| *x == name) {
+                Some(t) => t,
+                None => {
+                    order.push(name.clone());
+                    order.len() - 1
+                }
+            };
+            regs.push((t, name, beg, end));
+        }
+        regs.sort();
+        let mut merged: Vec<(usize, String, i64, i64)> = Vec::new();
+        for x in regs {
+            match merged.last_mut() {
+                Some(l) if l.1 == x.1 && x.2 <= l.3 => l.3 = l.3.max(x.3),
+                _ => merged.push(x),
+            }
+        }
+        let regions: Vec<String> = merged.iter().map(|(_, n, b, e)| format!("{n}:{}-{e}", b + 1)).collect();
+        if r.kind == gc_io::vcf::Kind::Bcf {
+            let mut ib = gc_io::vcf::IndexedBcf::open(&input)?;
+            for reg in &regions {
+                let (name, beg, end) = tabix::parse_region(reg)?;
+                ib.query(&name, beg, end, |_, rec| w.write_bcf(rec))?;
+            }
+        } else {
+            let mut t = tabix::Tabix::open(std::path::Path::new(&input))?;
+            for reg in &regions {
+                let (name, beg, end) = tabix::parse_region(reg)?;
+                t.query(&name, beg, end, |l| w.write_line(l))?;
+            }
+        }
+        return w.finish();
+    }
+    let same_bcf = r.kind == gc_io::vcf::Kind::Bcf && matches!(fmt, OutFmt::B | OutFmt::U);
+    if same_bcf {
+        let mut rec = Vec::new();
+        while r.read_bcf(&mut rec)? {
+            w.write_bcf(&rec)?;
+        }
+    } else if r.kind == gc_io::vcf::Kind::Bcf && threads > 1 {
+        gc_io::vcf::bcf_to_vcf(&mut r, &mut w, threads)?;
+    } else if r.kind == gc_io::vcf::Kind::Vcf && matches!(fmt, OutFmt::B | OutFmt::U) && threads > 1 {
+        gc_io::vcf::vcf_to_bcf(&mut r, &mut w, threads)?;
+    } else {
+        let mut line = Vec::new();
+        while r.read_line(&mut line)? {
+            w.write_line(&line)?;
+        }
+    }
+    w.finish()
+}
+
+fn cmd_index(args: &[String]) -> io::Result<()> {
+    use gc_io::index::tabix::{self, Conf};
+    let mut threads = 1usize;
+    let mut tbi = false;
+    let mut input = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-t" | "--tbi" => tbi = true,
+            "-c" | "--csi" => tbi = false,
+            "-f" | "--force" => {}
+            "-@" | "--threads" => {
+                i += 1;
+                threads = args[i].parse().map_err(io::Error::other)?;
+            }
+            s => input = Some(s.to_string()),
+        }
+        i += 1;
+    }
+    let input = input.ok_or_else(|| io::Error::other("Eingabe fehlt"))?;
+    let path = std::path::Path::new(&input);
+    if input.ends_with(".bcf") {
+        let idx = gc_io::vcf::index_bcf(path, threads)?;
+        let out = format!("{input}.csi");
+        idx.write(BufWriter::new(File::create(out)?))?;
+    } else {
+        tabix::index_file(path, &Conf::VCF, if tbi { 0 } else { 14 }, threads)?;
+    }
+    Ok(())
 }

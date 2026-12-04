@@ -6,3 +6,7 @@
 - BGZF lesen und schreiben ohne fremde Genom-Bibliothek, mehrfädig, virtuelle Offsets wie htslib `bgzf_tell` (Endmarken-Folgen, leere Blöcke). GIAB HG002 (2,8 GB VCF), 4 Fäden: Entpacken 0,44 s (bgzip 1.19: 0,92 s), Packen 2,6 s (4,2 s), Datei aber 5 % größer (158,0 statt 150,2 MB; offener Hebel).
 - Tabix- und CSI-Index bauen und abfragen (`gc-io tabix`): entpackt byte-gleich zu htslib 1.19 auf HG002 und 1000G chr22, je mit 1 und 4 Fäden; Bau HG002 2,4 s statt 7,9 s; 300 Zufallsregionen liefern dieselben Zeilen wie tabix.
 - Stabile Fehlercodes `GCIO-…` mit Handbuchseite `docs/fehlercodes.md`.
+- VCF/BCF lesen und schreiben (`gc_io::vcf`, `gc-io view`): VCF→BCF und BCF→VCF entpackt byte-gleich zu bcftools 1.19 auf HG002 und 1000G chr22 (2504 Proben). 4 Fäden: VCF→BCF chr22 26,7 s (bcftools 37,5 s), HG002 5,8 s (7,6 s); BCF→VCF chr22 14,0 s (27,9 s).
+- BCF-Index wie `bcftools index` (`gc-io index`): CSI entpackt byte-gleich, HG002 0,67 s (1,57 s), chr22 1,64 s (4,18 s).
+- Regionen (`view -r`) für BCF und VCF.gz: gleiche Zeilen und Reihenfolge wie bcftools (Chromosomen in Reihenfolge der Liste, Überlappungen zusammengelegt).
+- Bewusste Abweichung: Fehlt einer Probe das GT-Feld, schreibt bcftools 1.19 beim Zurückwandeln "-65", gc-io schreibt ".".

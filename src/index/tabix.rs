@@ -223,13 +223,10 @@ pub fn parse_meta(meta: &[u8]) -> io::Result<(Conf, Vec<Vec<u8>>)> {
 }
 
 /// Baut einen Tabix-Index (TBI, oder CSI mit `min_shift > 0`) für eine BGZF-Textdatei.
-/// `max_ref_len` bestimmt beim CSI die Zahl der Ebenen (0 = aus den Daten).
-pub fn build<R: Read>(reader: R, conf: &Conf, min_shift: u32, threads: usize) -> io::Result<Index>
-where
-    R: Send + 'static,
-{
-    let (fmt, min_shift, mut n_lvls) = if min_shift > 0 {
-        (Format::Csi, min_shift, (31 - min_shift + 2) / 3)
+/// Beim CSI hängt die Ebenenzahl wie bei htslib nur von `min_shift` ab.
+pub fn build<R: Read + Send + 'static>(reader: R, conf: &Conf, min_shift: u32, threads: usize) -> io::Result<Index> {
+    let (fmt, min_shift, n_lvls) = if min_shift > 0 {
+        (Format::Csi, min_shift, (31 - min_shift).div_ceil(3))
     } else {
         (Format::Tbi, 14, 5)
     };
@@ -240,9 +237,6 @@ where
     let mut line = Vec::with_capacity(1 << 16);
     let mut lineno = 0i32;
     let mut last_off = 0u64;
-    // Für CSI braucht htslib die Ebenenzahl vor dem ersten Datensatz; sie hängt bei
-    // Tabix nur von min_shift ab (n_lvls = (TBX_MAX_SHIFT - min_shift + 2) / 3).
-    let _ = &mut n_lvls;
     loop {
         line.clear();
         let n = r.read_until_into(b'\n', &mut line)?;
