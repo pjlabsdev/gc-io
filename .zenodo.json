@@ -1,0 +1,10 @@
+{
+  "title": "gc-io",
+  "description": "Rust-Bibliothek für Genomdateien: BGZF, BAM, CRAM, VCF, Tabix und CSI, schneller als htslib.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "upload_type": "software",
+  "creators": [
+    {"name": "Jungwirth, Peter", "affiliation": "PJ Labs", "orcid": "0009-0001-3351-1179"}
+  ]
+}

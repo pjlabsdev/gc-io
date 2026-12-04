@@ -1,0 +1,10 @@
+[package]
+name = "gc-io"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Rust-Bibliothek für Genomdateien: BGZF, BAM, CRAM, VCF, Tabix und CSI, schneller als htslib."
+repository = "https://github.com/pjlabsdev/gc-io"
+authors = ["Peter Jungwirth <info@pjlabs.dev>"]
+
+[dependencies]
