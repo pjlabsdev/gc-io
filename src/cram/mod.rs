@@ -135,8 +135,19 @@ fn uncompress(b: &RawBlock) -> io::Result<Vec<u8>> {
             o
         }
         4 => rans::uncompress(b.data)?,
-        2 => return Err(nicht_unterstuetzt("bzip2-Block")),
-        3 => return Err(nicht_unterstuetzt("lzma-Block")),
+        2 => {
+            let mut o = Vec::with_capacity(b.raw_size);
+            bzip2_rs::DecoderReader::new(b.data)
+                .read_to_end(&mut o)
+                .map_err(|_| kaputt("bzip2-Block nicht entpackbar"))?;
+            o
+        }
+        3 => {
+            let mut o = Vec::with_capacity(b.raw_size);
+            lzma_rs::xz_decompress(&mut io::BufReader::new(b.data), &mut o)
+                .map_err(|_| kaputt("lzma-Block nicht entpackbar"))?;
+            o
+        }
         5 => return Err(nicht_unterstuetzt("rANSNx16-Block (CRAM 3.1)")),
         6 => return Err(nicht_unterstuetzt("arith-Block (CRAM 3.1)")),
         7 => return Err(nicht_unterstuetzt("fqzcomp-Block (CRAM 3.1)")),
