@@ -14,7 +14,32 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+/// glibc gibt große Blöcke (ab 128 KB) sonst sofort per munmap zurück; CRAM legt je Slice
+/// viele solche Puffer an, und jedes neue mmap kostet Seitenfehler (CRAM chr20: 0,8 s
+/// Systemzeit von 3,0 s). Schwellen anheben hält sie im Heap. `GCIO_MALLOC=0` lässt alles
+/// wie es ist.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn speicher_einstellen() {
+    extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_TRIM_THRESHOLD: i32 = -1;
+    const M_MMAP_THRESHOLD: i32 = -3;
+    if std::env::var("GCIO_MALLOC").as_deref() == Ok("0") {
+        return;
+    }
+    // SAFETY: mallopt ändert nur Schwellenwerte von glibc und ist jederzeit erlaubt.
+    unsafe {
+        mallopt(M_MMAP_THRESHOLD, 32 << 20);
+        mallopt(M_TRIM_THRESHOLD, 256 << 20);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn speicher_einstellen() {}
+
 fn main() -> ExitCode {
+    speicher_einstellen();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         return usage();
@@ -553,8 +578,10 @@ fn view_cram(
     if header_only {
         return out.flush();
     }
-    while let Some((_, sam)) = r.next_batch()? {
+    while let Some((bam, sam)) = r.next_batch()? {
         out.write_all(&sam)?;
+        r.recycle(bam);
+        r.recycle(sam);
     }
     out.flush()
 }

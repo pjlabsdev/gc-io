@@ -1812,9 +1812,20 @@ pub struct MtReader {
     pos: usize,
     done: bool,
     handles: Vec<JoinHandle<()>>,
+    /// Zurückgegebene Puffer für die Arbeitsfäden (siehe [`MtReader::recycle`]).
+    pool: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl MtReader {
+    /// Gibt einen von [`MtReader::next_batch`] gelieferten Puffer zur Wiederverwendung
+    /// zurück (optional; spart frischen Speicher je Container).
+    pub fn recycle(&self, v: Vec<u8>) {
+        let mut p = self.pool.lock().unwrap();
+        if p.len() < 16 && v.capacity() > 0 {
+            p.push(v);
+        }
+    }
+
     pub fn open(
         path: impl AsRef<Path>,
         reference: Option<&Path>,
@@ -1843,6 +1854,7 @@ impl MtReader {
         let job_rx = Arc::new(Mutex::new(job_rx));
         let (res_tx, res_rx) = sync_channel::<(u64, Ergebnis)>(threads * 2);
         let mut handles = Vec::new();
+        let pool: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
         handles.push(std::thread::spawn(move || {
             let mut seq = 0u64;
             loop {
@@ -1870,15 +1882,28 @@ impl MtReader {
                 Some(r) => Box::new(Fasta::open(r)?),
                 None => Box::new(NoRef),
             };
+            // Puffer aus dem Rücklauf nehmen, sonst mit der Größe des letzten Containers
+            // anlegen: spart schrittweises Wachsen und frische Speicherseiten.
+            let (mut cap_bam, mut cap_extra) = (0usize, 0usize);
+            let pool = Arc::clone(&pool);
             handles.push(std::thread::spawn(move || loop {
                 let job = job_rx.lock().unwrap().recv();
                 let Ok((seq, job)) = job else { break };
                 let res = job.and_then(|(ch, body)| {
-                    let mut bam = Vec::new();
+                    let nimm = |cap: usize| {
+                        let mut v = pool.lock().unwrap().pop().unwrap_or_default();
+                        v.clear();
+                        v.reserve(cap + cap / 8);
+                        v
+                    };
+                    let mut bam = nimm(cap_bam);
                     decode_container(&ctx, &ch, &body, refs.as_mut(), &mut bam)?;
+                    cap_bam = bam.len();
                     let mut extra = Vec::new();
                     if let Some(f) = &post {
+                        extra = nimm(cap_extra);
                         f(&ctx.header, &bam, &mut extra);
+                        cap_extra = extra.len();
                     }
                     Ok((bam, extra))
                 });
@@ -1897,6 +1922,7 @@ impl MtReader {
             pos: 0,
             done: false,
             handles,
+            pool,
         })
     }
 
@@ -1934,8 +1960,10 @@ impl MtReader {
         while self.pos >= self.buf.len() {
             match self.next_batch()? {
                 None => return Ok(false),
-                Some((b, _)) => {
-                    self.buf = b;
+                Some((b, extra)) => {
+                    let alt = std::mem::replace(&mut self.buf, b);
+                    self.recycle(alt);
+                    self.recycle(extra);
                     self.pos = 0;
                 }
             }
