@@ -1,7 +1,12 @@
-//! gc-io: Rust-Bibliothek für Genomdateien: BGZF, BAM, CRAM, VCF, Tabix und CSI, schneller als htslib.
+//! gc-io: Rust-Bibliothek für Genomdateien, Ersatz für htslib, bgzip, tabix und Teile von bcftools.
 //!
-//! Grundgerüst. Die Bausteine entstehen zuerst in Genome 4 (pjlabsdev/Genome4)
-//! und werden hierher ausgegliedert, sobald sie gegen ihr Original gemessen sind.
+//! - [`bgzf`]: BGZF lesen und schreiben, mehrfädig, virtuelle Offsets.
+//! - [`index`]: TBI, CSI und BAI bauen, lesen und abfragen; Tabix für Textformate.
+//! - [`fehler`]: stabile Fehlercodes (`GCIO-…`).
+
+pub mod bgzf;
+pub mod fehler;
+pub mod index;
 
 /// Version der Bibliothek.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
