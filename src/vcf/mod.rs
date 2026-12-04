@@ -105,25 +105,21 @@ impl Reader {
         let mut magic = [0u8; 5];
         // Erste 5 Byte prüfen: "BCF\2\2" oder Text.
         let mut first = Vec::new();
-        let kind;
-        let header;
-        if src.read_exact_or_eof(&mut magic)? && &magic[..3] == b"BCF" {
+        let (kind, header) = if src.read_exact_or_eof(&mut magic)? && &magic[..3] == b"BCF" {
             if magic[3] != 2 {
                 return Err(fehler(
                     Code::C001,
                     format!("BCF-Version {}.{} nicht unterstützt", magic[3], magic[4]),
                 ));
             }
-            kind = Kind::Bcf;
             let mut l = [0u8; 4];
             src.read_exact(&mut l)?;
             let l = u32::from_le_bytes(l) as usize;
             let mut text = vec![0u8; l];
             src.read_exact(&mut text)?;
             let t = String::from_utf8_lossy(&text);
-            header = Header::parse(t.trim_end_matches('\0'))?;
+            (Kind::Bcf, Header::parse(t.trim_end_matches('\0'))?)
         } else {
-            kind = Kind::Vcf;
             first.extend_from_slice(&magic);
             let mut text = String::new();
             let mut line = Vec::new();
@@ -153,8 +149,8 @@ impl Reader {
                     return Err(fehler(Code::V001, "Datei endet vor #CHROM"));
                 }
             }
-            header = Header::parse(&text)?;
-        }
+            (Kind::Vcf, Header::parse(&text)?)
+        };
         let header_end = src.virtual_position();
         Ok(Reader {
             src,

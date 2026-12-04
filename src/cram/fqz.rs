@@ -142,10 +142,10 @@ fn read_param(inp: &[u8]) -> io::Result<(Param, usize)> {
         if k + max_sym as usize > inp.len() {
             return Err(kaputt("qmap abgeschnitten"));
         }
-        for i in 0..max_sym as usize {
-            p.qmap[i] = inp[k] as u32;
-            k += 1;
+        for (q, &b) in p.qmap.iter_mut().zip(&inp[k..k + max_sym as usize]) {
+            *q = b as u32;
         }
+        k += max_sym as usize;
     } else {
         for (i, q) in p.qmap.iter_mut().enumerate() {
             *q = i as u32;
