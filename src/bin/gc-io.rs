@@ -14,7 +14,32 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+/// glibc gibt große Blöcke (ab 128 KB) sonst sofort per munmap zurück; CRAM legt je Slice
+/// viele solche Puffer an, und jedes neue mmap kostet Seitenfehler (CRAM chr20: 0,8 s
+/// Systemzeit von 3,0 s). Schwellen anheben hält sie im Heap. `GCIO_MALLOC=0` lässt alles
+/// wie es ist.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn speicher_einstellen() {
+    extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_TRIM_THRESHOLD: i32 = -1;
+    const M_MMAP_THRESHOLD: i32 = -3;
+    if std::env::var("GCIO_MALLOC").as_deref() == Ok("0") {
+        return;
+    }
+    // SAFETY: mallopt ändert nur Schwellenwerte von glibc und ist jederzeit erlaubt.
+    unsafe {
+        mallopt(M_MMAP_THRESHOLD, 32 << 20);
+        mallopt(M_TRIM_THRESHOLD, 256 << 20);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn speicher_einstellen() {}
+
 fn main() -> ExitCode {
+    speicher_einstellen();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         return usage();
@@ -399,12 +424,16 @@ fn view_bam(
         if header_only {
             return out.flush();
         }
-        let mut rec = Vec::new();
-        while r.read_record(&mut rec)? {
-            line.clear();
-            bam::to_sam(&r.header, bam::Record(&rec), &mut line);
-            line.push(b'\n');
-            out.write_all(&line)?;
+        if threads <= 1 {
+            let mut rec = Vec::new();
+            while r.read_record(&mut rec)? {
+                line.clear();
+                bam::to_sam(&r.header, bam::Record(&rec), &mut line);
+                line.push(b'\n');
+                out.write_all(&line)?;
+            }
+        } else {
+            sam_parallel(&mut r, &mut out, threads)?;
         }
     } else {
         let mut r = bam::IndexedReader::open(input)?;
@@ -424,6 +453,97 @@ fn view_bam(
         }
     }
     out.flush()
+}
+
+/// BAM → SAM-Text: Datensätze in Paketen lesen, auf `threads` Fäden formatieren und in
+/// Lesereihenfolge schreiben.
+fn sam_parallel(
+    r: &mut gc_io::bam::Reader,
+    out: &mut Box<dyn Write + Send>,
+    threads: usize,
+) -> io::Result<()> {
+    use gc_io::bam;
+    use std::collections::BTreeMap;
+    use std::sync::mpsc::sync_channel;
+    use std::sync::{Arc, Mutex};
+    const PAKET: usize = 1 << 20;
+    let h = Arc::new(r.header.clone());
+    std::thread::scope(|sc| -> io::Result<()> {
+        let (job_tx, job_rx) = sync_channel::<(u64, Vec<u8>)>(threads * 2);
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let (res_tx, res_rx) = sync_channel::<(u64, Vec<u8>)>(threads * 2);
+        for _ in 0..threads {
+            let job_rx = Arc::clone(&job_rx);
+            let res_tx = res_tx.clone();
+            let h = Arc::clone(&h);
+            sc.spawn(move || loop {
+                let Ok((seq, recs)) = ({ job_rx.lock().unwrap().recv() }) else {
+                    return;
+                };
+                let mut txt = Vec::with_capacity(recs.len() * 2);
+                let mut p = 0;
+                while p + 4 <= recs.len() {
+                    let n = u32::from_le_bytes(recs[p..p + 4].try_into().unwrap()) as usize;
+                    bam::to_sam(&h, bam::Record(&recs[p + 4..p + 4 + n]), &mut txt);
+                    txt.push(b'\n');
+                    p += 4 + n;
+                }
+                if res_tx.send((seq, txt)).is_err() {
+                    return;
+                }
+            });
+        }
+        drop(res_tx);
+        drop(job_rx);
+        let schreiber = sc.spawn(move || -> io::Result<()> {
+            let mut warte = BTreeMap::new();
+            let mut next = 0u64;
+            while let Ok((seq, t)) = res_rx.recv() {
+                warte.insert(seq, t);
+                while let Some(t) = warte.remove(&next) {
+                    out.write_all(&t)?;
+                    next += 1;
+                }
+            }
+            Ok(())
+        });
+        let mut rec = Vec::new();
+        let mut paket = Vec::with_capacity(PAKET + (1 << 16));
+        let mut seq = 0u64;
+        let mut fehler = None;
+        loop {
+            match r.read_record(&mut rec) {
+                Ok(true) => {
+                    paket.extend_from_slice(&(rec.len() as u32).to_le_bytes());
+                    paket.extend_from_slice(&rec);
+                    if paket.len() >= PAKET {
+                        let p =
+                            std::mem::replace(&mut paket, Vec::with_capacity(PAKET + (1 << 16)));
+                        if job_tx.send((seq, p)).is_err() {
+                            break;
+                        }
+                        seq += 1;
+                    }
+                }
+                Ok(false) => break,
+                Err(e) => {
+                    fehler = Some(e);
+                    break;
+                }
+            }
+        }
+        if fehler.is_none() && !paket.is_empty() {
+            let _ = job_tx.send((seq, paket));
+        }
+        drop(job_tx);
+        let w = schreiber
+            .join()
+            .map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+        if let Some(e) = fehler {
+            return Err(e);
+        }
+        w
+    })
 }
 
 fn view_cram(
@@ -458,8 +578,10 @@ fn view_cram(
     if header_only {
         return out.flush();
     }
-    while let Some((_, sam)) = r.next_batch()? {
+    while let Some((bam, sam)) = r.next_batch()? {
         out.write_all(&sam)?;
+        r.recycle(bam);
+        r.recycle(sam);
     }
     out.flush()
 }
