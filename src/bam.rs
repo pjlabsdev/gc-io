@@ -329,65 +329,6 @@ impl<R: Read + Seek> IndexedReader<R> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rec(tid: i32, pos: i32, flag: u16, cigar: &[u32], seq: &[u8]) -> Vec<u8> {
-        let mut o = Vec::new();
-        let name = b"r1\0";
-        o.extend_from_slice(&tid.to_le_bytes());
-        o.extend_from_slice(&pos.to_le_bytes());
-        o.push(name.len() as u8);
-        o.push(60);
-        o.extend_from_slice(&0u16.to_le_bytes());
-        o.extend_from_slice(&(cigar.len() as u16).to_le_bytes());
-        o.extend_from_slice(&flag.to_le_bytes());
-        o.extend_from_slice(&(seq.len() as i32).to_le_bytes());
-        o.extend_from_slice(&(-1i32).to_le_bytes());
-        o.extend_from_slice(&(-1i32).to_le_bytes());
-        o.extend_from_slice(&0i32.to_le_bytes());
-        o.extend_from_slice(name);
-        for c in cigar {
-            o.extend_from_slice(&c.to_le_bytes());
-        }
-        let code = |c: u8| b"=ACMGRSVTWYHKDBN".iter().position(|&x| x == c).unwrap() as u8;
-        for ch in seq.chunks(2) {
-            o.push(code(ch[0]) << 4 | ch.get(1).map(|&c| code(c)).unwrap_or(0));
-        }
-        o.extend(std::iter::repeat_n(30u8, seq.len()));
-        o
-    }
-
-    #[test]
-    fn rundreise_und_felder() {
-        let h = Header { text: b"@HD\tVN:1.6\tSO:coordinate\n".to_vec(), refs: vec![("chr1".into(), 1000)] };
-        let r1 = rec(0, 10, 0, &[(5 << 4), (2 << 4) | 2], b"ACGTA");
-        let r2 = rec(-1, -1, 4, &[], b"NNN");
-        let mut w = Writer::new(Vec::new(), &h, 2, 6).unwrap();
-        w.write_record(&r1).unwrap();
-        w.write_record(&r2).unwrap();
-        let bytes = w.finish().unwrap();
-        let mut r = Reader::new(std::io::Cursor::new(bytes), 2).unwrap();
-        assert_eq!(r.header.refs, h.refs);
-        let mut b = Vec::new();
-        assert!(r.read_record(&mut b).unwrap());
-        assert_eq!(b, r1);
-        let x = Record(&b);
-        assert_eq!((x.pos(), x.end_pos(), x.read_name()), (10, 17, &b"r1"[..]));
-        assert_eq!(x.seq(), b"ACGTA");
-        assert!(r.read_record(&mut b).unwrap());
-        assert_eq!(b, r2);
-        assert!(!r.read_record(&mut b).unwrap());
-    }
-
-    #[test]
-    fn kaputte_bam() {
-        let e = Reader::new(std::io::Cursor::new(vec![0u8; 40]), 1).err().unwrap();
-        assert!(e.to_string().starts_with("GCIO-B001"), "{e}");
-    }
-}
-
 /// Formatiert einen Datensatz als SAM-Zeile wie `samtools view` (ohne Zeilenende).
 pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
     use std::io::Write as _;
@@ -493,5 +434,64 @@ pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
             }
             _ => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(tid: i32, pos: i32, flag: u16, cigar: &[u32], seq: &[u8]) -> Vec<u8> {
+        let mut o = Vec::new();
+        let name = b"r1\0";
+        o.extend_from_slice(&tid.to_le_bytes());
+        o.extend_from_slice(&pos.to_le_bytes());
+        o.push(name.len() as u8);
+        o.push(60);
+        o.extend_from_slice(&0u16.to_le_bytes());
+        o.extend_from_slice(&(cigar.len() as u16).to_le_bytes());
+        o.extend_from_slice(&flag.to_le_bytes());
+        o.extend_from_slice(&(seq.len() as i32).to_le_bytes());
+        o.extend_from_slice(&(-1i32).to_le_bytes());
+        o.extend_from_slice(&(-1i32).to_le_bytes());
+        o.extend_from_slice(&0i32.to_le_bytes());
+        o.extend_from_slice(name);
+        for c in cigar {
+            o.extend_from_slice(&c.to_le_bytes());
+        }
+        let code = |c: u8| b"=ACMGRSVTWYHKDBN".iter().position(|&x| x == c).unwrap() as u8;
+        for ch in seq.chunks(2) {
+            o.push(code(ch[0]) << 4 | ch.get(1).map(|&c| code(c)).unwrap_or(0));
+        }
+        o.extend(std::iter::repeat_n(30u8, seq.len()));
+        o
+    }
+
+    #[test]
+    fn rundreise_und_felder() {
+        let h = Header { text: b"@HD\tVN:1.6\tSO:coordinate\n".to_vec(), refs: vec![("chr1".into(), 1000)] };
+        let r1 = rec(0, 10, 0, &[(5 << 4), (2 << 4) | 2], b"ACGTA");
+        let r2 = rec(-1, -1, 4, &[], b"NNN");
+        let mut w = Writer::new(Vec::new(), &h, 2, 6).unwrap();
+        w.write_record(&r1).unwrap();
+        w.write_record(&r2).unwrap();
+        let bytes = w.finish().unwrap();
+        let mut r = Reader::new(std::io::Cursor::new(bytes), 2).unwrap();
+        assert_eq!(r.header.refs, h.refs);
+        let mut b = Vec::new();
+        assert!(r.read_record(&mut b).unwrap());
+        assert_eq!(b, r1);
+        let x = Record(&b);
+        assert_eq!((x.pos(), x.end_pos(), x.read_name()), (10, 17, &b"r1"[..]));
+        assert_eq!(x.seq(), b"ACGTA");
+        assert!(r.read_record(&mut b).unwrap());
+        assert_eq!(b, r2);
+        assert!(!r.read_record(&mut b).unwrap());
+    }
+
+    #[test]
+    fn kaputte_bam() {
+        let e = Reader::new(std::io::Cursor::new(vec![0u8; 40]), 1).err().unwrap();
+        assert!(e.to_string().starts_with("GCIO-B001"), "{e}");
     }
 }
