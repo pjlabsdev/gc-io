@@ -8,6 +8,7 @@
 
 pub mod bcf;
 pub mod header;
+pub mod kanon;
 pub mod norm;
 pub mod split;
 
@@ -34,6 +35,18 @@ impl Src {
                 }
             }),
             Src::Bgzf(r) => r.read_until_into(d, out),
+        }
+    }
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self {
+            Src::Plain(r) => r.fill_buf(),
+            Src::Bgzf(r) => r.fill_buf(),
+        }
+    }
+    fn consume(&mut self, n: usize) {
+        match self {
+            Src::Plain(r) => r.consume(n),
+            Src::Bgzf(r) => r.consume(n),
         }
     }
     fn read_exact(&mut self, out: &mut [u8]) -> io::Result<()> {
@@ -167,6 +180,43 @@ impl Reader {
 
     pub fn virtual_position(&self) -> u64 {
         self.src.virtual_position()
+    }
+
+    /// Hängt ganze Datenzeilen, jede mit `\n` abgeschlossen, an `out`, bis mindestens `min`
+    /// Bytes angehängt sind oder die Datei endet. Bei VCF-Text werden die Bytes ungeprüft
+    /// in großen Stücken übernommen (Zeilen können `\r` am Ende haben, leere Zeilen
+    /// vorkommen). `false`, wenn nichts mehr kam.
+    pub fn read_text_chunk(&mut self, out: &mut Vec<u8>, min: usize) -> io::Result<bool> {
+        let start = out.len();
+        if let Some(p) = self.pending.take() {
+            out.extend_from_slice(&p);
+            out.push(b'\n');
+        }
+        match self.kind {
+            Kind::Vcf => {
+                while out.len() - start < min {
+                    let b = self.src.fill_buf()?;
+                    if b.is_empty() {
+                        break;
+                    }
+                    let n = b.len();
+                    out.extend_from_slice(b);
+                    self.src.consume(n);
+                }
+                if out.len() > start && out.last() != Some(&b'\n') {
+                    self.src.read_until(b'\n', out)?;
+                    out.push(b'\n');
+                }
+            }
+            Kind::Bcf => {
+                let mut l = Vec::new();
+                while out.len() - start < min && self.read_line(&mut l)? {
+                    out.extend_from_slice(&l);
+                    out.push(b'\n');
+                }
+            }
+        }
+        Ok(out.len() > start)
     }
 
     /// Nächster Datensatz als VCF-Zeile (ohne Zeilenende). `false` am Ende.

@@ -1,7 +1,7 @@
 //! Kommandozeile von gc-io: bgzip, tabix, view, index.
 
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::process::ExitCode;
 
 use gc_io::bgzf;
@@ -81,18 +81,29 @@ fn cmd_bgzip(args: &[String]) -> io::Result<()> {
     } else {
         Box::new(io::stdout())
     };
-    let out = BufWriter::with_capacity(1 << 20, out);
     if decompress {
+        // Entpackte Blöcke direkt schreiben (ohne Zwischenpuffer: eine Kopie weniger).
+        fn alles<B: BufRead>(r: &mut B, out: &mut dyn Write) -> io::Result<()> {
+            loop {
+                let b = r.fill_buf()?;
+                if b.is_empty() {
+                    return out.flush();
+                }
+                out.write_all(b)?;
+                let n = b.len();
+                r.consume(n);
+            }
+        }
         let mut out = out;
         if threads > 1 {
             let mut r = bgzf::MtReader::new(BufReader::with_capacity(1 << 20, inp), threads);
-            io::copy(&mut r, &mut out)?;
+            alles(&mut r, &mut out)?;
         } else {
             let mut r = bgzf::Reader::new(BufReader::with_capacity(1 << 20, inp));
-            io::copy(&mut r, &mut out)?;
+            alles(&mut r, &mut out)?;
         }
-        out.into_inner().map_err(|e| e.into_error())?.flush()?;
     } else {
+        let out = BufWriter::with_capacity(1 << 20, out);
         let mut inp = BufReader::with_capacity(1 << 20, inp);
         if threads > 1 {
             let mut w = bgzf::MtWriter::new(out, threads, level);

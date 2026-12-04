@@ -1,6 +1,7 @@
 //! Varianten normalisieren wie `bcftools norm -f REF` (1.19): links ausrichten,
 //! gemeinsame Basen kürzen, Ausgabe nach Position sortiert.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io;
 
@@ -159,17 +160,17 @@ pub fn realign(
 }
 
 /// Puffer, der Zeilen nach Position sortiert ausgibt (stabil wie bcftools).
-pub struct SortBuf {
-    buf: VecDeque<(usize, i64, Vec<u8>)>,
+pub struct SortBuf<T = Vec<u8>> {
+    buf: VecDeque<(usize, i64, T)>,
 }
 
-impl Default for SortBuf {
+impl<T> Default for SortBuf<T> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl SortBuf {
+impl<T> SortBuf<T> {
     pub fn new() -> Self {
         SortBuf {
             buf: VecDeque::new(),
@@ -181,8 +182,8 @@ impl SortBuf {
         &mut self,
         rid: usize,
         pos: i64,
-        line: Vec<u8>,
-        out: &mut impl FnMut(Vec<u8>) -> io::Result<()>,
+        line: T,
+        out: &mut impl FnMut(T) -> io::Result<()>,
     ) -> io::Result<()> {
         if let Some(b) = self.buf.back() {
             if b.0 != rid {
@@ -194,7 +195,11 @@ impl SortBuf {
         while i > 0 && self.buf[i - 1].1 > pos {
             i -= 1;
         }
-        self.buf.insert(i, (rid, pos, line));
+        if i == self.buf.len() {
+            self.buf.push_back((rid, pos, line));
+        } else {
+            self.buf.insert(i, (rid, pos, line));
+        }
         let max = self.buf.back().map(|b| b.1).unwrap_or(pos).max(pos);
         while let Some(f) = self.buf.front() {
             if f.1 + SITE_WIN < max {
@@ -207,7 +212,7 @@ impl SortBuf {
         Ok(())
     }
 
-    pub fn flush(&mut self, out: &mut impl FnMut(Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+    pub fn flush(&mut self, out: &mut impl FnMut(T) -> io::Result<()>) -> io::Result<()> {
         while let Some((_, _, l)) = self.buf.pop_front() {
             out(l)?;
         }
@@ -217,7 +222,10 @@ impl SortBuf {
 
 /// Normalisiert eine VCF-Zeile (Text). Gibt (rid, neue 0-basierte Position, neue Zeile,
 /// Ergebnis) zurück.
-pub fn norm_line(fa: &mut Fasta, line: &[u8]) -> io::Result<(usize, i64, Vec<u8>, Outcome)> {
+pub fn norm_line<'a>(
+    fa: &mut Fasta,
+    line: &'a [u8],
+) -> io::Result<(usize, i64, Cow<'a, [u8]>, Outcome)> {
     let mut f: Vec<&[u8]> = line.splitn(6, |&c| c == b'\t').collect();
     if f.len() < 6 {
         return Err(fehler(Code::V002, "zu wenige Spalten"));
@@ -237,7 +245,7 @@ pub fn norm_line(fa: &mut Fasta, line: &[u8]) -> io::Result<(usize, i64, Vec<u8>
     }
     let res = realign(fa, rid, &mut pos, &mut als)?;
     if res != Outcome::Changed {
-        return Ok((rid, pos1 - 1, line.to_vec(), res));
+        return Ok((rid, pos1 - 1, Cow::Borrowed(line), res));
     }
     let p = (pos + 1).to_string();
     let alt: Vec<u8> = als[1..].join(&b","[..]);
@@ -245,14 +253,14 @@ pub fn norm_line(fa: &mut Fasta, line: &[u8]) -> io::Result<(usize, i64, Vec<u8>
     f[3] = &als[0];
     f[4] = &alt;
     let out = f.join(&b"\t"[..]);
-    Ok((rid, pos as i64, out, res))
+    Ok((rid, pos as i64, Cow::Owned(out), res))
 }
 
 /// Ohne Referenz nur Position und Chromosom bestimmen (bcftools `norm -m` ohne `-f`).
-fn ohne_fasta_oder(
+fn ohne_fasta_oder<'a>(
     fa: Option<&mut Fasta>,
-    line: &[u8],
-) -> io::Result<(usize, i64, Vec<u8>, Outcome)> {
+    line: &'a [u8],
+) -> io::Result<(usize, i64, Cow<'a, [u8]>, Outcome)> {
     if let Some(fa) = fa {
         return norm_line(fa, line);
     }
@@ -268,7 +276,12 @@ fn ohne_fasta_oder(
     for &c in chrom {
         rid = (rid ^ c as u64).wrapping_mul(0x100_0000_01b3);
     }
-    Ok((rid as usize, pos1 - 1, line.to_vec(), Outcome::Unchanged))
+    Ok((
+        rid as usize,
+        pos1 - 1,
+        Cow::Borrowed(line),
+        Outcome::Unchanged,
+    ))
 }
 
 /// Normalisiert alle Zeilen von `r` nach `w` auf `threads` Fäden. Ausgabe byte-gleich zum
@@ -280,14 +293,17 @@ pub fn run(
     split: bool,
     threads: usize,
 ) -> io::Result<Stats> {
-    use super::{bcf, OutFmt};
+    use super::{bcf, kanon, OutFmt};
     use std::collections::BTreeMap;
     use std::sync::mpsc::sync_channel;
     use std::sync::{Arc, Mutex};
     const BATCH: usize = 4096;
+    /// Bytes je Arbeitspaket (ganze Zeilen).
+    const BATCH_BYTES: usize = 1 << 20;
     let threads = threads.max(1);
     let snap = Arc::new(w.header.clone());
     let fmt = w.format();
+    let durch = !matches!(fmt, OutFmt::B | OutFmt::U) && super::kanon::erlaubt();
     // Ergebnis je Zeile: (rid, pos, fertige Bytes oder None = seriell nachbearbeiten, Ergebnis)
     // (rid, pos, Start, Ende in den Paketbytes, seriell nachbearbeiten, Ergebnis,
     //  neue Eingabezeile, aufgeteilt)
@@ -313,6 +329,7 @@ pub fn run(
                 let mut teile: Vec<Vec<u8>> = Vec::new();
                 let mut h = (*snap).clone();
                 let mut rec = Vec::new();
+                let mut pruefer = kanon::Pruefer::default();
                 loop {
                     let job = { job_rx.lock().unwrap().recv() };
                     let Ok((seq, lines)) = job else { return };
@@ -321,7 +338,16 @@ pub fn run(
                     let mut items = Vec::with_capacity(BATCH);
                     let mut data = Vec::with_capacity(lines.len() + lines.len() / 4);
                     let mut res = Ok(());
-                    'zeilen: for l in lines.split(|&c| c == b'\n') {
+                    let mut anf = 0usize;
+                    let zeilen = memchr::memchr_iter(b'\n', &lines)
+                        .chain(std::iter::once(lines.len()))
+                        .map(|e| {
+                            let l = &lines[anf.min(e)..e];
+                            anf = e + 1;
+                            l
+                        });
+                    'zeilen: for l in zeilen {
+                        let l = l.strip_suffix(b"\r").unwrap_or(l);
                         if l.is_empty() {
                             continue;
                         }
@@ -337,10 +363,15 @@ pub fn run(
                         } else {
                             false
                         };
-                        if !geteilt {
-                            teile.push(l.to_vec());
-                        }
-                        for (ti, t) in teile.iter().enumerate() {
+                        let einzeln = [l];
+                        let mut geteilte: Vec<&[u8]> = Vec::new();
+                        let liste: &[&[u8]] = if geteilt {
+                            geteilte.extend(teile.iter().map(|t| t.as_slice()));
+                            &geteilte
+                        } else {
+                            &einzeln
+                        };
+                        for (ti, &t) in liste.iter().enumerate() {
                             let (rid, pos, nl, oc) = match ohne_fasta_oder(fa.as_mut(), t) {
                                 Ok(x) => x,
                                 Err(e) => {
@@ -348,8 +379,24 @@ pub fn run(
                                     break 'zeilen;
                                 }
                             };
-                            let (nd, nc) = (h.dict.len(), h.contigs.len());
                             let start = data.len();
+                            // Schon in htslib-Form: unverändert durchreichen.
+                            if durch && pruefer.kanonisch(&snap, &nl) {
+                                data.extend_from_slice(&nl);
+                                data.push(b'\n');
+                                items.push((
+                                    rid,
+                                    pos,
+                                    start,
+                                    data.len(),
+                                    false,
+                                    oc,
+                                    ti == 0,
+                                    geteilt,
+                                ));
+                                continue;
+                            }
+                            let (nd, nc) = (h.dict.len(), h.contigs.len());
                             let serial = match bcf::encode(&mut h, &nl, &mut rec) {
                                 Err(e) => {
                                     res = Err(e);
@@ -399,23 +446,21 @@ pub fn run(
         let writer = sc.spawn(move || -> io::Result<()> {
             let mut pending = BTreeMap::new();
             let mut next = 0u64;
-            let mut sb = SortBuf::new();
-            // In den Sortierpuffer kommen fertige Bytes oder (Markierung, Zeile) für den
-            // seriellen Weg; beides wird in Ausgabereihenfolge geschrieben.
-            let mut emit = |b: Vec<u8>| -> io::Result<()> {
-                // Erstes Byte ist immer die Markierung (1 = seriell kodieren, 0 = fertig).
-                // Früher nur 0xff bei seriell: BCF-Datensätze, deren Länge auf 0xff endet,
-                // landeten fälschlich im seriellen Weg (Abbruch "nur 1 Spalten").
-                if b[0] == 1 {
-                    w.write_line_htslib(&b[1..])
-                } else {
-                    w.write_raw(&b[1..])
-                }
-            };
+            // Im Sortierpuffer nur Verweise auf die Paketbytes (kein Kopieren je Zeile).
+            let mut sb: SortBuf<(Arc<Vec<u8>>, usize, usize, bool)> = SortBuf::new();
+            let mut emit =
+                |(d, a, b, serial): (Arc<Vec<u8>>, usize, usize, bool)| -> io::Result<()> {
+                    if serial {
+                        w.write_line_htslib(&d[a..b])
+                    } else {
+                        w.write_raw(&d[a..b])
+                    }
+                };
             while let Ok((seq, r)) = res_rx.recv() {
                 pending.insert(seq, r);
                 while let Some(r) = pending.remove(&next) {
                     let (data, items) = r?;
+                    let data = Arc::new(data);
                     for (rid, pos, a, b, serial, oc, neu, geteilt) in items {
                         if neu {
                             stats.total += 1;
@@ -426,10 +471,7 @@ pub fn run(
                         if oc == Outcome::Changed {
                             stats.realigned += 1;
                         }
-                        let mut v = Vec::with_capacity(b - a + 1);
-                        v.push(u8::from(serial));
-                        v.extend_from_slice(&data[a..b]);
-                        sb.push(rid, pos, v, &mut emit)?;
+                        sb.push(rid, pos, (Arc::clone(&data), a, b, serial), &mut emit)?;
                     }
                     next += 1;
                 }
@@ -437,24 +479,15 @@ pub fn run(
             sb.flush(&mut emit)
         });
         let mut seq = 0u64;
-        let mut batch = Vec::with_capacity(BATCH * 1024);
-        let mut nb = 0usize;
-        let mut line = Vec::new();
         let mut read_err = None;
         loop {
-            match r.read_line(&mut line) {
+            let mut batch = Vec::with_capacity(BATCH_BYTES + (1 << 16));
+            match r.read_text_chunk(&mut batch, BATCH_BYTES) {
                 Ok(true) => {
-                    batch.extend_from_slice(&line);
-                    batch.push(b'\n');
-                    nb += 1;
-                    if nb >= BATCH {
-                        nb = 0;
-                        let b = std::mem::replace(&mut batch, Vec::with_capacity(BATCH * 1024));
-                        if job_tx.send((seq, b)).is_err() {
-                            break;
-                        }
-                        seq += 1;
+                    if job_tx.send((seq, batch)).is_err() {
+                        break;
                     }
+                    seq += 1;
                 }
                 Ok(false) => break,
                 Err(e) => {
@@ -462,9 +495,6 @@ pub fn run(
                     break;
                 }
             }
-        }
-        if read_err.is_none() && !batch.is_empty() {
-            let _ = job_tx.send((seq, batch));
         }
         drop(job_tx);
         let wr = writer

@@ -424,6 +424,19 @@ fn split_gt(g: &[u8], ialt: usize, out: &mut Vec<u8>) {
 
 /// Teilt eine VCF-Zeile mit mehr als einem ALT auf. Liefert false, wenn nichts zu teilen ist.
 pub fn split_line(h: &Header, line: &[u8], out: &mut Vec<Vec<u8>>) -> io::Result<bool> {
+    // Schnell: ALT (5. Spalte) ohne Komma heißt nichts zu teilen; erst dann alles zerlegen.
+    {
+        let mut it = line.splitn(6, |&c| c == b'\t');
+        let alt = it.nth(4);
+        let rest = it.next();
+        if let (Some(alt), Some(rest)) = (alt, rest) {
+            if (alt == b"." || memchr::memchr(b',', alt).is_none())
+                && memchr::memchr_iter(b'\t', rest).take(2).count() >= 2
+            {
+                return Ok(false);
+            }
+        }
+    }
     let f: Vec<&[u8]> = line.split(|&c| c == b'\t').collect();
     if f.len() < 8 {
         return Err(fehler(Code::V002, "zu wenige Spalten"));
