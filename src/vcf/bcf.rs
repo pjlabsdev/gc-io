@@ -182,7 +182,11 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
     let pos = parse_i32(cols[1]).ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))? - 1;
     let ref_ = cols[3];
     let mut rlen = ref_.len() as i32;
-    let qual = if cols[5] == b"." { FLOAT_MISSING } else { parse_f32(cols[5]) };
+    let qual = if cols[5] == b"." {
+        FLOAT_MISSING
+    } else {
+        parse_f32(cols[5])
+    };
     out.clear();
     out.extend_from_slice(&[0u8; 8]);
     let shared_start = out.len();
@@ -191,7 +195,7 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
     out.extend_from_slice(&0i32.to_le_bytes()); // rlen, später
     out.extend_from_slice(&qual.to_le_bytes());
     out.extend_from_slice(&[0u8; 8]); // n_info/n_allele, n_sample/n_fmt
-    // ID
+                                      // ID
     if cols[2] == b"." {
         enc_vchar(out, b"");
     } else {
@@ -287,7 +291,9 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
             let mut st = 0;
             let mut k = 0;
             while k < nk {
-                let e = memchr::memchr(b':', &c[st..]).map(|x| st + x).unwrap_or(c.len());
+                let e = memchr::memchr(b':', &c[st..])
+                    .map(|x| st + x)
+                    .unwrap_or(c.len());
                 sf[s * nk + k] = (base + st, base + e);
                 k += 1;
                 if e >= c.len() {
@@ -323,7 +329,11 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
                 }
             };
             if key == "GT" {
-                let maxp = (0..n_sample).map(|s| count(field(s, fi), b"/|")).max().unwrap_or(1).max(1);
+                let maxp = (0..n_sample)
+                    .map(|s| count(field(s, fi), b"/|"))
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
                 flat.clear();
                 flat.resize(maxp * n_sample, I32_EOV);
                 for s in 0..n_sample {
@@ -342,7 +352,11 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
                             i += 1;
                         }
                         let a = &g[st..i];
-                        let al = if a == b"." || a.is_empty() { -1 } else { parse_i32(a).unwrap_or(-1) };
+                        let al = if a == b"." || a.is_empty() {
+                            -1
+                        } else {
+                            parse_i32(a).unwrap_or(-1)
+                        };
                         row[j] = ((al + 1) << 1) | phased as i32;
                         j += 1;
                         if i >= g.len() {
@@ -359,7 +373,11 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
             }
             match def.ty {
                 Type::Integer => {
-                    let maxn = (0..n_sample).map(|s| count(field(s, fi), b",")).max().unwrap_or(1).max(1);
+                    let maxn = (0..n_sample)
+                        .map(|s| count(field(s, fi), b","))
+                        .max()
+                        .unwrap_or(1)
+                        .max(1);
                     flat.clear();
                     flat.resize(maxn * n_sample, I32_EOV);
                     for s in 0..n_sample {
@@ -378,7 +396,11 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
                     put_ints(out, &flat, ty);
                 }
                 Type::Float => {
-                    let maxn = (0..n_sample).map(|s| count(field(s, fi), b",")).max().unwrap_or(1).max(1);
+                    let maxn = (0..n_sample)
+                        .map(|s| count(field(s, fi), b","))
+                        .max()
+                        .unwrap_or(1)
+                        .max(1);
                     enc_size(out, maxn, BT_FLOAT);
                     for s in 0..n_sample {
                         let mut j = 0;
@@ -667,7 +689,11 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
         if n == 0 || ty == BT_NULL {
             continue;
         }
-        let is_flag = hdr.info_by_idx.get(&(k as usize)).map(|d| d.ty == Type::Flag).unwrap_or(false);
+        let is_flag = hdr
+            .info_by_idx
+            .get(&(k as usize))
+            .map(|d| d.ty == Type::Flag)
+            .unwrap_or(false);
         if is_flag {
             r.bytes(n * type_size(ty)?)?;
             continue;
@@ -705,7 +731,10 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
                 if i > 0 {
                     out.push(b':');
                 }
-                let mut sr = Rd { b: indiv, p: start + s * sz };
+                let mut sr = Rd {
+                    b: indiv,
+                    p: start + s * sz,
+                };
                 if key == "GT" && ty == BT_INT8 && n == 2 {
                     // häufigster Fall: diploid, int8
                     let a = indiv[start + s * 2] as i8 as i32;

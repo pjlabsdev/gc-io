@@ -27,10 +27,38 @@ pub const TBX_VCF: i32 = 2;
 pub const TBX_UCSC: i32 = 0x10000;
 
 impl Conf {
-    pub const VCF: Conf = Conf { preset: TBX_VCF, sc: 1, bc: 2, ec: 0, meta: b'#', skip: 0 };
-    pub const BED: Conf = Conf { preset: TBX_UCSC, sc: 1, bc: 2, ec: 3, meta: b'#', skip: 0 };
-    pub const GFF: Conf = Conf { preset: TBX_GENERIC, sc: 1, bc: 4, ec: 5, meta: b'#', skip: 0 };
-    pub const SAM: Conf = Conf { preset: TBX_SAM, sc: 3, bc: 4, ec: 0, meta: b'@', skip: 0 };
+    pub const VCF: Conf = Conf {
+        preset: TBX_VCF,
+        sc: 1,
+        bc: 2,
+        ec: 0,
+        meta: b'#',
+        skip: 0,
+    };
+    pub const BED: Conf = Conf {
+        preset: TBX_UCSC,
+        sc: 1,
+        bc: 2,
+        ec: 3,
+        meta: b'#',
+        skip: 0,
+    };
+    pub const GFF: Conf = Conf {
+        preset: TBX_GENERIC,
+        sc: 1,
+        bc: 4,
+        ec: 5,
+        meta: b'#',
+        skip: 0,
+    };
+    pub const SAM: Conf = Conf {
+        preset: TBX_SAM,
+        sc: 3,
+        bc: 4,
+        ec: 0,
+        meta: b'@',
+        skip: 0,
+    };
 
     pub fn preset(name: &str) -> Option<Conf> {
         match name {
@@ -44,7 +72,10 @@ impl Conf {
 
     /// Wählt die Vorgabe nach der Dateiendung wie `tabix` ohne `-p`.
     pub fn from_path(p: &str) -> Option<Conf> {
-        let p = p.strip_suffix(".gz").or_else(|| p.strip_suffix(".bgz")).unwrap_or(p);
+        let p = p
+            .strip_suffix(".gz")
+            .or_else(|| p.strip_suffix(".bgz"))
+            .unwrap_or(p);
         let ext = p.rsplit('.').next()?;
         match ext {
             "vcf" => Some(Self::VCF),
@@ -177,7 +208,10 @@ fn info_end(info: &[u8]) -> Option<i64> {
     if s.first() == Some(&b'.') {
         return None;
     }
-    if !s.first().is_some_and(|c| c.is_ascii_digit() || *c == b'-' || *c == b'+') {
+    if !s
+        .first()
+        .is_some_and(|c| c.is_ascii_digit() || *c == b'-' || *c == b'+')
+    {
         return None;
     }
     Some(parse_int(s))
@@ -190,7 +224,14 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
 /// Tabix-Kopf (`meta` in TBI/CSI): Format, Spalten, Namen.
 pub fn meta_bytes(conf: &Conf, names: &[Vec<u8>]) -> Vec<u8> {
     let mut o = Vec::new();
-    for v in [conf.preset, conf.sc, conf.bc, conf.ec, conf.meta as i32, conf.skip] {
+    for v in [
+        conf.preset,
+        conf.sc,
+        conf.bc,
+        conf.ec,
+        conf.meta as i32,
+        conf.skip,
+    ] {
         o.extend_from_slice(&v.to_le_bytes());
     }
     let mut nm = Vec::new();
@@ -209,7 +250,14 @@ pub fn parse_meta(meta: &[u8]) -> io::Result<(Conf, Vec<Vec<u8>>)> {
         return Err(fehler(Code::I001, "Tabix-Kopf zu kurz"));
     }
     let g = |i: usize| i32::from_le_bytes(meta[i * 4..i * 4 + 4].try_into().unwrap());
-    let conf = Conf { preset: g(0), sc: g(1), bc: g(2), ec: g(3), meta: g(4) as u8, skip: g(5) };
+    let conf = Conf {
+        preset: g(0),
+        sc: g(1),
+        bc: g(2),
+        ec: g(3),
+        meta: g(4) as u8,
+        skip: g(5),
+    };
     let l = g(6) as usize;
     if 28 + l > meta.len() {
         return Err(fehler(Code::I001, "Tabix-Namen abgeschnitten"));
@@ -224,7 +272,12 @@ pub fn parse_meta(meta: &[u8]) -> io::Result<(Conf, Vec<Vec<u8>>)> {
 
 /// Baut einen Tabix-Index (TBI, oder CSI mit `min_shift > 0`) für eine BGZF-Textdatei.
 /// Beim CSI hängt die Ebenenzahl wie bei htslib nur von `min_shift` ab.
-pub fn build<R: Read + Send + 'static>(reader: R, conf: &Conf, min_shift: u32, threads: usize) -> io::Result<Index> {
+pub fn build<R: Read + Send + 'static>(
+    reader: R,
+    conf: &Conf,
+    min_shift: u32,
+    threads: usize,
+) -> io::Result<Index> {
     let (fmt, min_shift, n_lvls) = if min_shift > 0 {
         (Format::Csi, min_shift, (31 - min_shift).div_ceil(3))
     } else {
@@ -251,9 +304,16 @@ pub fn build<R: Read + Send + 'static>(reader: R, conf: &Conf, min_shift: u32, t
         if idx.is_none() {
             idx = Some(Index::new(fmt, 0, last_off, min_shift, n_lvls));
         }
-        let l = if line.last() == Some(&b'\r') { &line[..line.len() - 1] } else { &line[..] };
+        let l = if line.last() == Some(&b'\r') {
+            &line[..line.len() - 1]
+        } else {
+            &line[..]
+        };
         let (name, beg, end) = parse_interval(conf, l).ok_or_else(|| {
-            fehler(Code::V002, format!("Zeile {lineno}: zu wenige Spalten für den Index"))
+            fehler(
+                Code::V002,
+                format!("Zeile {lineno}: zu wenige Spalten für den Index"),
+            )
         })?;
         let tid = match ids.get(name) {
             Some(&t) => t,
@@ -264,9 +324,10 @@ pub fn build<R: Read + Send + 'static>(reader: R, conf: &Conf, min_shift: u32, t
                 t
             }
         };
-        idx.as_mut().unwrap().push(tid, beg, end, r.virtual_position(), true).map_err(|e| {
-            fehler(Code::I002, format!("Zeile {lineno}: {e}"))
-        })?;
+        idx.as_mut()
+            .unwrap()
+            .push(tid, beg, end, r.virtual_position(), true)
+            .map_err(|e| fehler(Code::I002, format!("Zeile {lineno}: {e}")))?;
     }
     let mut idx = idx.unwrap_or_else(|| Index::new(fmt, 0, last_off, min_shift, n_lvls));
     idx.finish(r.virtual_position());
@@ -275,7 +336,12 @@ pub fn build<R: Read + Send + 'static>(reader: R, conf: &Conf, min_shift: u32, t
 }
 
 /// Baut den Index für eine Datei und schreibt `<datei>.tbi` bzw. `.csi`.
-pub fn index_file(path: &Path, conf: &Conf, min_shift: u32, threads: usize) -> io::Result<std::path::PathBuf> {
+pub fn index_file(
+    path: &Path,
+    conf: &Conf,
+    min_shift: u32,
+    threads: usize,
+) -> io::Result<std::path::PathBuf> {
     let f = BufReader::with_capacity(1 << 20, File::open(path)?);
     let idx = build(f, conf, min_shift, threads)?;
     let ext = if min_shift > 0 { "csi" } else { "tbi" };
@@ -292,13 +358,20 @@ pub fn index_file(path: &Path, conf: &Conf, min_shift: u32, threads: usize) -> i
 /// Bereich `chr`, `chr:beg`, `chr:beg-end` (1-basiert, einschließlich) → 0-basiert halboffen.
 pub fn parse_region(s: &str) -> io::Result<(String, i64, i64)> {
     let (name, rest) = match s.rfind(':') {
-        Some(p) if s[p + 1..].chars().all(|c| c.is_ascii_digit() || c == ',' || c == '-') && p + 1 < s.len() => {
+        Some(p)
+            if s[p + 1..]
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == ',' || c == '-')
+                && p + 1 < s.len() =>
+        {
             (&s[..p], Some(&s[p + 1..]))
         }
         _ => (s, None),
     };
     let num = |t: &str| -> io::Result<i64> {
-        t.replace(',', "").parse::<i64>().map_err(|_| fehler(Code::I003, format!("Region {s}: Zahl ungültig")))
+        t.replace(',', "")
+            .parse::<i64>()
+            .map_err(|_| fehler(Code::I003, format!("Region {s}: Zahl ungültig")))
     };
     let (beg, end) = match rest {
         None => (0, i64::MAX >> 2),
@@ -339,8 +412,18 @@ impl Tabix<BufReader<File>> {
 impl<R: Read + Seek> Tabix<R> {
     pub fn with_index(inner: R, index: Index) -> io::Result<Self> {
         let (conf, names) = parse_meta(&index.meta)?;
-        let ids = names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
-        Ok(Tabix { reader: bgzf::Reader::new(inner), index, conf, names, ids })
+        let ids = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.clone(), i))
+            .collect();
+        Ok(Tabix {
+            reader: bgzf::Reader::new(inner),
+            index,
+            conf,
+            names,
+            ids,
+        })
     }
 
     /// Alle Kopfzeilen (beginnen mit dem Meta-Zeichen) mit Zeilenende.
@@ -367,8 +450,16 @@ impl<R: Read + Seek> Tabix<R> {
     }
 
     /// Ruft `f` für jede Zeile auf, die [beg, end) überlappt (ohne Zeilenende).
-    pub fn query(&mut self, name: &str, beg: i64, end: i64, mut f: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
-        let Some(&tid) = self.ids.get(name.as_bytes()) else { return Ok(()) };
+    pub fn query(
+        &mut self,
+        name: &str,
+        beg: i64,
+        end: i64,
+        mut f: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(&tid) = self.ids.get(name.as_bytes()) else {
+            return Ok(());
+        };
         let chunks = self.index.query(tid, beg, end);
         let mut line = Vec::new();
         for c in chunks {
@@ -381,8 +472,14 @@ impl<R: Read + Seek> Tabix<R> {
                 if line.first() == Some(&self.conf.meta) {
                     continue;
                 }
-                let l = if line.last() == Some(&b'\r') { &line[..line.len() - 1] } else { &line[..] };
-                let Some((n, b, e)) = parse_interval(&self.conf, l) else { continue };
+                let l = if line.last() == Some(&b'\r') {
+                    &line[..line.len() - 1]
+                } else {
+                    &line[..]
+                };
+                let Some((n, b, e)) = parse_interval(&self.conf, l) else {
+                    continue;
+                };
                 if n != name.as_bytes() {
                     break;
                 }
@@ -412,7 +509,10 @@ mod tests {
         assert_eq!(parse_interval(&Conf::BED, b), Some((&b"chr2"[..], 10, 20)));
         let g = b"chr3\tsrc\tgene\t5\t9\t.";
         assert_eq!(parse_interval(&Conf::GFF, g), Some((&b"chr3"[..], 4, 9)));
-        assert_eq!(parse_region("chr1:1,000-2,000").unwrap(), ("chr1".into(), 999, 2000));
+        assert_eq!(
+            parse_region("chr1:1,000-2,000").unwrap(),
+            ("chr1".into(), 999, 2000)
+        );
         assert!(parse_region("chr1:5-1").is_err());
     }
 }

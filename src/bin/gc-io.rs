@@ -16,7 +16,9 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = args.first() else { return usage() };
+    let Some(cmd) = args.first() else {
+        return usage();
+    };
     let res = match cmd.as_str() {
         "bgzip" => cmd_bgzip(&args[1..]),
         "tabix" => cmd_tabix(&args[1..]),
@@ -69,7 +71,9 @@ fn cmd_bgzip(args: &[String]) -> io::Result<()> {
     };
     let out: Box<dyn Write + Send> = if let (false, Some(p)) = (stdout, input.as_ref()) {
         let o = if decompress {
-            p.strip_suffix(".gz").map(str::to_string).ok_or_else(|| io::Error::other("Endung .gz fehlt"))?
+            p.strip_suffix(".gz")
+                .map(str::to_string)
+                .ok_or_else(|| io::Error::other("Endung .gz fehlt"))?
         } else {
             format!("{p}.gz")
         };
@@ -117,7 +121,9 @@ fn cmd_tabix(args: &[String]) -> io::Result<()> {
         match args[i].as_str() {
             "-p" | "--preset" => {
                 i += 1;
-                conf = Some(Conf::preset(&args[i]).ok_or_else(|| io::Error::other("unbekannte Vorgabe"))?);
+                conf = Some(
+                    Conf::preset(&args[i]).ok_or_else(|| io::Error::other("unbekannte Vorgabe"))?,
+                );
             }
             "-C" | "--csi" => csi = true,
             "-m" | "--min-shift" => {
@@ -170,9 +176,14 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
     let mut header_only = false;
     let mut no_header = false;
     let mut input = None;
+    let mut reference: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-T" | "--reference" => {
+                i += 1;
+                reference = Some(args[i].clone());
+            }
             "-O" | "--output-type" => {
                 i += 1;
                 fmt = match args[i].chars().next() {
@@ -218,15 +229,37 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
     if input.ends_with(".bam") {
         return view_bam(&input, sink, rd_threads, &regions, header_only, no_header);
     }
+    if input.ends_with(".cram") {
+        return view_cram(
+            &input,
+            reference.as_deref(),
+            sink,
+            rd_threads,
+            header_only,
+            no_header,
+        );
+    }
     let mut r = if input == "-" {
         Reader::new(io::stdin(), rd_threads)?
     } else {
         Reader::open(&input, rd_threads)?
     };
     let mut w = if no_header {
-        Writer::new_headless(sink, r.header.clone(), fmt, threads.max(1), bgzf::DEFAULT_LEVEL)?
+        Writer::new_headless(
+            sink,
+            r.header.clone(),
+            fmt,
+            threads.max(1),
+            bgzf::DEFAULT_LEVEL,
+        )?
     } else {
-        Writer::new(sink, r.header.clone(), fmt, threads.max(1), bgzf::DEFAULT_LEVEL)?
+        Writer::new(
+            sink,
+            r.header.clone(),
+            fmt,
+            threads.max(1),
+            bgzf::DEFAULT_LEVEL,
+        )?
     };
     if header_only {
         return w.finish();
@@ -257,7 +290,10 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
                 _ => merged.push(x),
             }
         }
-        let regions: Vec<String> = merged.iter().map(|(_, n, b, e)| format!("{n}:{}-{e}", b + 1)).collect();
+        let regions: Vec<String> = merged
+            .iter()
+            .map(|(_, n, b, e)| format!("{n}:{}-{e}", b + 1))
+            .collect();
         if r.kind == gc_io::vcf::Kind::Bcf {
             let mut ib = gc_io::vcf::IndexedBcf::open(&input)?;
             for reg in &regions {
@@ -281,7 +317,8 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
         }
     } else if r.kind == gc_io::vcf::Kind::Bcf && threads > 1 {
         gc_io::vcf::bcf_to_vcf(&mut r, &mut w, threads)?;
-    } else if r.kind == gc_io::vcf::Kind::Vcf && matches!(fmt, OutFmt::B | OutFmt::U) && threads > 1 {
+    } else if r.kind == gc_io::vcf::Kind::Vcf && matches!(fmt, OutFmt::B | OutFmt::U) && threads > 1
+    {
         gc_io::vcf::vcf_to_bcf(&mut r, &mut w, threads)?;
     } else {
         let mut line = Vec::new();
@@ -378,8 +415,48 @@ fn view_bam(
     out.flush()
 }
 
+fn view_cram(
+    input: &str,
+    reference: Option<&str>,
+    mut out: Box<dyn Write + Send>,
+    threads: usize,
+    header_only: bool,
+    no_header: bool,
+) -> io::Result<()> {
+    use gc_io::{bam, cram};
+    use std::sync::Arc;
+    // SAM-Text entsteht in den Arbeitsfäden; hier wird nur geschrieben.
+    let post: cram::Post = Arc::new(|h: &bam::Header, recs: &[u8], out: &mut Vec<u8>| {
+        let mut p = 0;
+        while p + 4 <= recs.len() {
+            let bs = u32::from_le_bytes(recs[p..p + 4].try_into().unwrap()) as usize;
+            bam::to_sam(h, bam::Record(&recs[p + 4..p + 4 + bs]), out);
+            out.push(b'\n');
+            p += 4 + bs;
+        }
+    });
+    let mut r = cram::MtReader::open(
+        input,
+        reference.map(std::path::Path::new),
+        threads,
+        Some(post),
+    )?;
+    if !no_header {
+        out.write_all(&r.header().text)?;
+    }
+    if header_only {
+        return out.flush();
+    }
+    while let Some((_, sam)) = r.next_batch()? {
+        out.write_all(&sam)?;
+    }
+    out.flush()
+}
+
 fn cmd_faidx(args: &[String]) -> io::Result<()> {
-    let p = args.first().ok_or_else(|| io::Error::other("FASTA fehlt"))?;
+    let p = args
+        .first()
+        .ok_or_else(|| io::Error::other("FASTA fehlt"))?;
     let e = gc_io::fasta::build_fai(File::open(p)?)?;
     std::fs::write(format!("{p}.fai"), gc_io::fasta::fai_text(&e))
 }
@@ -436,9 +513,18 @@ fn cmd_norm(args: &[String]) -> io::Result<()> {
         _ => Box::new(BufWriter::with_capacity(1 << 20, io::stdout())),
     };
     let mut r = Reader::open(&input, threads.max(1))?;
-    let mut w = Writer::new(sink, r.header.clone(), fmt, threads.max(1), bgzf::DEFAULT_LEVEL)?;
+    let mut w = Writer::new(
+        sink,
+        r.header.clone(),
+        fmt,
+        threads.max(1),
+        bgzf::DEFAULT_LEVEL,
+    )?;
     let st = gc_io::vcf::norm::run(&mut r, &mut w, std::path::Path::new(&fasta_path), threads)?;
     w.finish()?;
-    eprintln!("Lines   total/split/joined/realigned/skipped:\t{}/0/0/{}/{}", st.total, st.realigned, st.skipped);
+    eprintln!(
+        "Lines   total/split/joined/realigned/skipped:\t{}/0/0/{}/{}",
+        st.total, st.realigned, st.skipped
+    );
     Ok(())
 }

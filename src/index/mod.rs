@@ -166,7 +166,14 @@ impl Index {
 
     /// Trägt einen Datensatz ein (htslib `hts_idx_push`). `offset` ist der virtuelle
     /// Offset NACH dem Datensatz; [beg, end) 0-basiert.
-    pub fn push(&mut self, tid: i32, beg: i64, end: i64, offset: u64, is_mapped: bool) -> io::Result<()> {
+    pub fn push(
+        &mut self,
+        tid: i32,
+        beg: i64,
+        end: i64,
+        offset: u64,
+        is_mapped: bool,
+    ) -> io::Result<()> {
         let (mut beg, mut end) = if tid < 0 { (-1, 0) } else { (beg, end) };
         if self.z.finished {
             return Ok(());
@@ -179,12 +186,18 @@ impl Index {
                 return Err(fehler(Code::I002, "Datensätze ohne Position nicht am Ende"));
             }
             if tid >= 0 && self.refs[tid as usize].bins.is_some() {
-                return Err(fehler(Code::I002, format!("Chromosom #{tid} nicht zusammenhängend")));
+                return Err(fehler(
+                    Code::I002,
+                    format!("Chromosom #{tid} nicht zusammenhängend"),
+                ));
             }
             self.z.last_tid = tid;
             self.z.last_bin = u32::MAX;
         } else if tid >= 0 && self.z.last_coor > beg {
-            return Err(fehler(Code::I002, format!("Positionen auf Chromosom #{tid} nicht sortiert")));
+            return Err(fehler(
+                Code::I002,
+                format!("Positionen auf Chromosom #{tid} nicht sortiert"),
+            ));
         }
         if tid >= 0 {
             let t = tid as usize;
@@ -218,13 +231,23 @@ impl Index {
         let bin = reg2bin(beg, end, self.min_shift, self.n_lvls);
         if self.z.last_bin != bin {
             if self.z.save_bin != u32::MAX {
-                let (st, sb, so, lo) = (self.z.save_tid as usize, self.z.save_bin, self.z.save_off, self.z.last_off);
+                let (st, sb, so, lo) = (
+                    self.z.save_tid as usize,
+                    self.z.save_bin,
+                    self.z.save_off,
+                    self.z.last_off,
+                );
                 self.insert_b(st, sb, so, lo);
             }
             if self.z.last_bin == u32::MAX && self.z.save_bin != u32::MAX {
                 let st = self.z.save_tid as usize;
                 let meta = self.n_bins + 1;
-                let (ob, lo, nm, nu) = (self.z.off_beg, self.z.last_off, self.z.n_mapped, self.z.n_unmapped);
+                let (ob, lo, nm, nu) = (
+                    self.z.off_beg,
+                    self.z.last_off,
+                    self.z.n_mapped,
+                    self.z.n_unmapped,
+                );
                 self.insert_b(st, meta, ob, lo);
                 self.insert_b(st, meta, nm, nu);
                 self.z.n_mapped = 0;
@@ -257,8 +280,13 @@ impl Index {
         }
         if self.z.save_tid >= 0 {
             let st = self.z.save_tid as usize;
-            let (sb, so, ob, nm, nu) =
-                (self.z.save_bin, self.z.save_off, self.z.off_beg, self.z.n_mapped, self.z.n_unmapped);
+            let (sb, so, ob, nm, nu) = (
+                self.z.save_bin,
+                self.z.save_off,
+                self.z.off_beg,
+                self.z.n_mapped,
+                self.z.n_unmapped,
+            );
             let meta = self.n_bins + 1;
             self.insert_b(st, sb, so, final_offset);
             self.insert_b(st, meta, ob, final_offset);
@@ -315,7 +343,9 @@ impl Index {
     fn compress_binning(&mut self, i: usize) {
         let n_bins = self.n_bins;
         let n_lvls = self.n_lvls;
-        let Some(b) = self.refs[i].bins.as_mut() else { return };
+        let Some(b) = self.refs[i].bins.as_mut() else {
+            return;
+        };
         for l in (1..=n_lvls).rev() {
             let start = bin_first(l);
             for k in b.keys_in_order() {
@@ -502,7 +532,10 @@ impl Index {
                     }
                     let mut chunks = Vec::with_capacity(nc as usize);
                     for _ in 0..nc {
-                        chunks.push(Chunk { beg: c.u64()?, end: c.u64()? });
+                        chunks.push(Chunk {
+                            beg: c.u64()?,
+                            end: c.u64()?,
+                        });
                     }
                     let e = m.entry(bin, Bins::default);
                     e.loff = loff;
@@ -529,7 +562,9 @@ impl Index {
 
     /// Chunks, die Datensätze in [beg, end) enthalten können (htslib `hts_itr_query`).
     pub fn query(&self, tid: usize, beg: i64, end: i64) -> Vec<Chunk> {
-        let Some(r) = self.refs.get(tid) else { return Vec::new() };
+        let Some(r) = self.refs.get(tid) else {
+            return Vec::new();
+        };
         let Some(b) = &r.bins else { return Vec::new() };
         let beg = beg.max(0);
         // Wie htslib: Ende auf die größte darstellbare Position begrenzen
@@ -561,7 +596,11 @@ impl Index {
                     0
                 } else {
                     let i = (beg >> self.min_shift) as usize;
-                    let mut mo = if i >= r.lin.len() { r.lin[r.lin.len() - 1] } else { r.lin[i] };
+                    let mut mo = if i >= r.lin.len() {
+                        r.lin[r.lin.len() - 1]
+                    } else {
+                        r.lin[i]
+                    };
                     if mo == 0 {
                         let n = i.min(r.lin.len());
                         if let Some(x) = r.lin[..n].iter().rev().find(|&&x| x != 0) {
@@ -654,7 +693,9 @@ mod tests {
     fn kaputter_index_gibt_code() {
         let e = Index::from_bytes(b"XYZ\x01\0\0\0\0").err().unwrap();
         assert!(e.to_string().starts_with("GCIO-I001"));
-        let e = Index::from_bytes(b"BAI\x01\x01\0\0\0\x05\0\0\0").err().unwrap();
+        let e = Index::from_bytes(b"BAI\x01\x01\0\0\0\x05\0\0\0")
+            .err()
+            .unwrap();
         assert!(e.to_string().starts_with("GCIO-I001"));
     }
 }

@@ -12,7 +12,11 @@ impl Hasher for Fnv {
         self.0
     }
     fn write(&mut self, b: &[u8]) {
-        let mut h = if self.0 == 0 { 0xcbf2_9ce4_8422_2325 } else { self.0 };
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
         for &x in b {
             h ^= x as u64;
             h = h.wrapping_mul(0x100_0000_01b3);
@@ -222,24 +226,35 @@ impl Header {
     /// Leerer Kopf mit Format-Zeile (für Schreiber).
     pub fn new(fileformat: &str) -> Header {
         let mut h = Header::default();
-        h.lines.push(Line { key: "fileformat".into(), value: Value::Generic(fileformat.into()) });
+        h.lines.push(Line {
+            key: "fileformat".into(),
+            value: Value::Generic(fileformat.into()),
+        });
         h.ensure_pass();
         h.build_dicts();
         h
     }
 
     fn add_meta(&mut self, m: &str) -> io::Result<()> {
-        let (k, v) = m.split_once('=').ok_or_else(|| fehler(Code::V001, format!("Meta-Zeile ohne '=': ##{m}")))?;
+        let (k, v) = m
+            .split_once('=')
+            .ok_or_else(|| fehler(Code::V001, format!("Meta-Zeile ohne '=': ##{m}")))?;
         let value = if v.starts_with('<') && v.ends_with('>') {
             Value::Structured(parse_structured(&v[1..v.len() - 1]).unwrap())
         } else {
             Value::Generic(v.to_string())
         };
-        let line = Line { key: k.to_string(), value };
+        let line = Line {
+            key: k.to_string(),
+            value,
+        };
         // Gleiche strukturierte Zeile (Schlüssel + ID) zweimal: htslib behält die erste.
         if let Some(id) = line.id() {
             if matches!(line.key.as_str(), "INFO" | "FORMAT" | "FILTER" | "contig")
-                && self.lines.iter().any(|x| x.key == line.key && x.id() == Some(id))
+                && self
+                    .lines
+                    .iter()
+                    .any(|x| x.key == line.key && x.id() == Some(id))
             {
                 return Ok(());
             }
@@ -264,13 +279,29 @@ impl Header {
     }
 
     fn ensure_pass(&mut self) {
-        if self.lines.iter().any(|l| l.key == "FILTER" && l.id() == Some("PASS")) {
+        if self
+            .lines
+            .iter()
+            .any(|l| l.key == "FILTER" && l.id() == Some("PASS"))
+        {
             return;
         }
         let m = PASS_LINE;
         let (k, v) = m.split_once('=').unwrap();
-        let line = Line { key: k.into(), value: Value::Structured(parse_structured(&v[1..v.len() - 1]).unwrap()) };
-        let at = if self.lines.first().map(|l| l.key == "fileformat").unwrap_or(false) { 1 } else { 0 };
+        let line = Line {
+            key: k.into(),
+            value: Value::Structured(parse_structured(&v[1..v.len() - 1]).unwrap()),
+        };
+        let at = if self
+            .lines
+            .first()
+            .map(|l| l.key == "fileformat")
+            .unwrap_or(false)
+        {
+            1
+        } else {
+            0
+        };
         self.lines.insert(at, line);
     }
 

@@ -25,8 +25,8 @@ pub const MAX_BLOCK: usize = 1 << 16;
 pub const BLOCK_DATA: usize = 0xff00;
 /// Endmarke: leerer BGZF-Block.
 pub const EOF_MARKER: [u8; 28] = [
-    0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43, 0x02, 0, 0x1b, 0, 0x03, 0,
-    0, 0, 0, 0, 0, 0, 0, 0,
+    0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43, 0x02, 0, 0x1b, 0, 0x03, 0, 0,
+    0, 0, 0, 0, 0, 0, 0,
 ];
 /// Standard-Kompressionsstufe (htslib bgzip: -1 = 6).
 pub const DEFAULT_LEVEL: u32 = 6;
@@ -52,7 +52,10 @@ pub fn read_raw_block<R: Read>(r: &mut R, buf: &mut Vec<u8>) -> io::Result<bool>
         return Err(fehler(Code::B002, "Datei endet im Blockkopf"));
     }
     if buf[0] != 0x1f || buf[1] != 0x8b || buf[2] != 8 || buf[3] & 4 == 0 {
-        return Err(fehler(Code::B001, "keine BGZF-Magie (gzip mit FEXTRA erwartet)"));
+        return Err(fehler(
+            Code::B001,
+            "keine BGZF-Magie (gzip mit FEXTRA erwartet)",
+        ));
     }
     let xlen = u16::from_le_bytes([buf[10], buf[11]]) as usize;
     buf.resize(12 + xlen, 0);
@@ -123,7 +126,12 @@ pub fn inflate_block(block: &[u8], out: &mut Vec<u8>, dec: &mut Decompress) -> i
 }
 
 /// Packt `data` (höchstens [`BLOCK_DATA`] empfohlen, max. 65536) als BGZF-Block nach `out`.
-pub fn deflate_block(data: &[u8], level: u32, comp: &mut Compress, out: &mut Vec<u8>) -> io::Result<()> {
+pub fn deflate_block(
+    data: &[u8],
+    level: u32,
+    comp: &mut Compress,
+    out: &mut Vec<u8>,
+) -> io::Result<()> {
     out.clear();
     out.resize(MAX_BLOCK, 0);
     out[..18].copy_from_slice(&[
@@ -253,17 +261,27 @@ impl<R: Read + Seek> Reader<R> {
             if !read_raw_block(&mut self.inner, &mut self.raw)? {
                 self.eof = true;
                 if uoff != 0 {
-                    return Err(fehler(Code::B005, format!("Offset {vo:#x} hinter Dateiende")));
+                    return Err(fehler(
+                        Code::B005,
+                        format!("Offset {vo:#x} hinter Dateiende"),
+                    ));
                 }
                 return Ok(());
             }
             inflate_block(&self.raw, &mut self.data, &mut self.dec)?;
             self.block_coff = coff;
             self.file_pos = coff + self.raw.len() as u64;
-            self.next_coff = if self.data.is_empty() { coff } else { self.file_pos };
+            self.next_coff = if self.data.is_empty() {
+                coff
+            } else {
+                self.file_pos
+            };
         }
         if uoff > self.data.len() {
-            return Err(fehler(Code::B005, format!("Offset {vo:#x} hinter Blockende")));
+            return Err(fehler(
+                Code::B005,
+                format!("Offset {vo:#x} hinter Blockende"),
+            ));
         }
         self.pos = uoff;
         Ok(())
@@ -374,7 +392,9 @@ impl MtReader {
     /// `threads == 0`: alle Kerne.
     pub fn new<R: Read + Send + 'static>(mut inner: R, threads: usize) -> Self {
         let threads = if threads == 0 {
-            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
         } else {
             threads
         };
@@ -439,7 +459,11 @@ impl MtReader {
                                 .try_recv()
                                 .unwrap_or_else(|_| Vec::with_capacity(MAX_BLOCK));
                             inflate_block(&raw, &mut data, &mut dec)?;
-                            let next = if data.is_empty() { coff } else { coff + raw.len() as u64 };
+                            let next = if data.is_empty() {
+                                coff
+                            } else {
+                                coff + raw.len() as u64
+                            };
                             v.push(Block { coff, next, data });
                         }
                         Ok(v)
@@ -692,7 +716,9 @@ pub struct MtWriter<W: Write + Send + 'static> {
 impl<W: Write + Send + 'static> MtWriter<W> {
     pub fn new(inner: W, threads: usize, level: u32) -> Self {
         let threads = if threads == 0 {
-            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
         } else {
             threads
         };
@@ -859,7 +885,11 @@ mod tests {
         let mut x = 12345u32;
         for i in 0..n {
             x = x.wrapping_mul(1103515245).wrapping_add(12345);
-            v.push(if i % 97 == 0 { b'\n' } else { b"ACGT"[(x >> 16) as usize & 3] });
+            v.push(if i % 97 == 0 {
+                b'\n'
+            } else {
+                b"ACGT"[(x >> 16) as usize & 3]
+            });
         }
         v
     }
@@ -931,7 +961,9 @@ mod tests {
         let mut b = a.clone();
         let bs = u16::from_le_bytes([b[16], b[17]]) as usize + 1;
         b[bs - 6] ^= 1;
-        let e = Reader::new(&b[..]).read_to_end(&mut Vec::new()).unwrap_err();
+        let e = Reader::new(&b[..])
+            .read_to_end(&mut Vec::new())
+            .unwrap_err();
         assert!(e.to_string().starts_with("GCIO-B004"), "{e}");
         // keine Magie
         let e = Reader::new(&b"hallo welt, das ist kein bgzf"[..])

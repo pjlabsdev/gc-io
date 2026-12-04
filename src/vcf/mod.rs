@@ -109,7 +109,10 @@ impl Reader {
         let header;
         if src.read_exact_or_eof(&mut magic)? && &magic[..3] == b"BCF" {
             if magic[3] != 2 {
-                return Err(fehler(Code::C001, format!("BCF-Version {}.{} nicht unterstützt", magic[3], magic[4])));
+                return Err(fehler(
+                    Code::C001,
+                    format!("BCF-Version {}.{} nicht unterstützt", magic[3], magic[4]),
+                ));
             }
             kind = Kind::Bcf;
             let mut l = [0u8; 4];
@@ -214,7 +217,10 @@ impl Reader {
         let ls = u32::from_le_bytes(l[0..4].try_into().unwrap()) as usize;
         let li = u32::from_le_bytes(l[4..8].try_into().unwrap()) as usize;
         if ls < 24 || ls + li > 1 << 30 {
-            return Err(fehler(Code::C001, format!("Datensatzlänge {ls}+{li} ungültig")));
+            return Err(fehler(
+                Code::C001,
+                format!("Datensatzlänge {ls}+{li} ungültig"),
+            ));
         }
         self.rec.clear();
         self.rec.extend_from_slice(&l);
@@ -299,28 +305,55 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub fn new(inner: Box<dyn Write + Send>, header: Header, fmt: OutFmt, threads: usize, level: u32) -> io::Result<Writer> {
+    pub fn new(
+        inner: Box<dyn Write + Send>,
+        header: Header,
+        fmt: OutFmt,
+        threads: usize,
+        level: u32,
+    ) -> io::Result<Writer> {
         let sink = match fmt {
             OutFmt::V => Sink::Plain(inner),
             OutFmt::U => Sink::Bgzf(bgzf::MtWriter::new(inner, threads.max(1), 0)),
             _ => Sink::Bgzf(bgzf::MtWriter::new(inner, threads.max(1), level)),
         };
-        let mut w = Writer { sink: Some(sink), header, fmt, buf: Vec::new() };
+        let mut w = Writer {
+            sink: Some(sink),
+            header,
+            fmt,
+            buf: Vec::new(),
+        };
         w.write_header()?;
         Ok(w)
     }
 
     /// Wie [`Writer::new`], aber ohne Kopf (nur für VCF-Text sinnvoll, `view -H`).
-    pub fn new_headless(inner: Box<dyn Write + Send>, header: Header, fmt: OutFmt, threads: usize, level: u32) -> io::Result<Writer> {
+    pub fn new_headless(
+        inner: Box<dyn Write + Send>,
+        header: Header,
+        fmt: OutFmt,
+        threads: usize,
+        level: u32,
+    ) -> io::Result<Writer> {
         let sink = match fmt {
             OutFmt::V => Sink::Plain(inner),
             OutFmt::U => Sink::Bgzf(bgzf::MtWriter::new(inner, threads.max(1), 0)),
             _ => Sink::Bgzf(bgzf::MtWriter::new(inner, threads.max(1), level)),
         };
-        Ok(Writer { sink: Some(sink), header, fmt, buf: Vec::new() })
+        Ok(Writer {
+            sink: Some(sink),
+            header,
+            fmt,
+            buf: Vec::new(),
+        })
     }
 
-    pub fn create(path: impl AsRef<Path>, header: Header, fmt: OutFmt, threads: usize) -> io::Result<Writer> {
+    pub fn create(
+        path: impl AsRef<Path>,
+        header: Header,
+        fmt: OutFmt,
+        threads: usize,
+    ) -> io::Result<Writer> {
         let f = io::BufWriter::with_capacity(1 << 20, File::create(path)?);
         Self::new(Box::new(f), header, fmt, threads, bgzf::DEFAULT_LEVEL)
     }
@@ -439,7 +472,8 @@ pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
     std::thread::scope(|sc| -> io::Result<()> {
         let (job_tx, job_rx) = sync_channel::<(u64, Vec<u8>)>(threads * 2);
         let job_rx = Arc::new(Mutex::new(job_rx));
-        let (res_tx, res_rx) = sync_channel::<(u64, Vec<u8>, io::Result<Option<Vec<u8>>>)>(threads * 2);
+        let (res_tx, res_rx) =
+            sync_channel::<(u64, Vec<u8>, io::Result<Option<Vec<u8>>>)>(threads * 2);
         for _ in 0..threads {
             let job_rx = Arc::clone(&job_rx);
             let res_tx = res_tx.clone();
@@ -509,7 +543,10 @@ pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
                     batch.extend_from_slice(&line);
                     batch.push(b'\n');
                     if batch.len() >= BATCH_BYTES {
-                        let b = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_BYTES + (1 << 16)));
+                        let b = std::mem::replace(
+                            &mut batch,
+                            Vec::with_capacity(BATCH_BYTES + (1 << 16)),
+                        );
                         if job_tx.send((seq, b)).is_err() {
                             break;
                         }
@@ -527,7 +564,9 @@ pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
             let _ = job_tx.send((seq, batch));
         }
         drop(job_tx);
-        let wr = writer.join().map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+        let wr = writer
+            .join()
+            .map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
         if let Some(e) = read_err {
             return Err(e);
         }
@@ -597,7 +636,10 @@ pub fn bcf_to_vcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
                 Ok(true) => {
                     batch.extend_from_slice(&rec);
                     if batch.len() >= BATCH_BYTES {
-                        let b = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_BYTES + (1 << 16)));
+                        let b = std::mem::replace(
+                            &mut batch,
+                            Vec::with_capacity(BATCH_BYTES + (1 << 16)),
+                        );
                         if job_tx.send((seq, b)).is_err() {
                             break;
                         }
@@ -615,7 +657,9 @@ pub fn bcf_to_vcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
             let _ = job_tx.send((seq, batch));
         }
         drop(job_tx);
-        let wr = writer.join().map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+        let wr = writer
+            .join()
+            .map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
         if let Some(e) = read_err {
             return Err(e);
         }
@@ -635,15 +679,30 @@ impl IndexedBcf {
     pub fn open(path: impl AsRef<Path>) -> io::Result<IndexedBcf> {
         let p = path.as_ref();
         let ip = format!("{}.csi", p.display());
-        let index = Index::read(File::open(&ip).map_err(|_| fehler(Code::I001, format!("kein Index {ip}")))?)?;
+        let index = Index::read(
+            File::open(&ip).map_err(|_| fehler(Code::I001, format!("kein Index {ip}")))?,
+        )?;
         let header = Reader::open(p, 1)?.header;
         let rd = bgzf::Reader::new(BufReader::with_capacity(1 << 16, File::open(p)?));
-        Ok(IndexedBcf { rd, header, index, rec: Vec::new() })
+        Ok(IndexedBcf {
+            rd,
+            header,
+            index,
+            rec: Vec::new(),
+        })
     }
 
     /// Ruft `f` mit jedem BCF-Datensatz (mit Längenfeldern) auf, der [beg, end) überlappt.
-    pub fn query(&mut self, name: &str, beg: i64, end: i64, mut f: impl FnMut(&Header, &[u8]) -> io::Result<()>) -> io::Result<()> {
-        let Some(tid) = self.header.contig_id(name) else { return Ok(()) };
+    pub fn query(
+        &mut self,
+        name: &str,
+        beg: i64,
+        end: i64,
+        mut f: impl FnMut(&Header, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(tid) = self.header.contig_id(name) else {
+            return Ok(());
+        };
         for c in self.index.query(tid, beg, end) {
             self.rd.seek_virtual(c.beg)?;
             while self.rd.virtual_position() < c.end {
@@ -696,7 +755,13 @@ pub fn index_bcf(path: impl AsRef<Path>, threads: usize) -> io::Result<Index> {
     let max_len = r.header.contig_len.iter().copied().max().unwrap_or(0);
     let max_len = if max_len == 0 { 1u64 << 31 } else { max_len };
     let n_lvls = csi_levels(min_shift, max_len);
-    let mut idx = Index::new(IdxFormat::Csi, r.header.contigs.len(), r.header_end, min_shift, n_lvls);
+    let mut idx = Index::new(
+        IdxFormat::Csi,
+        r.header.contigs.len(),
+        r.header_end,
+        min_shift,
+        n_lvls,
+    );
     let mut rec = Vec::new();
     while r.read_bcf(&mut rec)? {
         let (tid, pos, rlen) = Reader::bcf_locus(&rec);

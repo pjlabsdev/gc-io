@@ -35,11 +35,17 @@ fn iupac_to_n(c: u8) -> u8 {
 }
 
 fn has_non_acgtn(s: &[u8]) -> bool {
-    s.iter().any(|c| !matches!(c.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T' | b'N'))
+    s.iter()
+        .any(|c| !matches!(c.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T' | b'N'))
 }
 
 /// Normalisiert ein Allel-Set an `pos` (0-basiert). Ändert `pos` und `als`.
-pub fn realign(fa: &mut Fasta, rid: usize, pos: &mut u64, als: &mut [Vec<u8>]) -> io::Result<Outcome> {
+pub fn realign(
+    fa: &mut Fasta,
+    rid: usize,
+    pos: &mut u64,
+    als: &mut [Vec<u8>],
+) -> io::Result<Outcome> {
     let reflen = als[0].len() as u64;
     let mut r = if let Some(s) = fa.cached(rid) {
         s[(*pos as usize).min(s.len())..((*pos + reflen) as usize).min(s.len())].to_vec()
@@ -163,11 +169,19 @@ impl Default for SortBuf {
 
 impl SortBuf {
     pub fn new() -> Self {
-        SortBuf { buf: VecDeque::new() }
+        SortBuf {
+            buf: VecDeque::new(),
+        }
     }
 
     /// Fügt eine Zeile ein; gibt Zeilen aus, die sicher vor allen späteren liegen.
-    pub fn push(&mut self, rid: usize, pos: i64, line: Vec<u8>, out: &mut impl FnMut(Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+    pub fn push(
+        &mut self,
+        rid: usize,
+        pos: i64,
+        line: Vec<u8>,
+        out: &mut impl FnMut(Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<()> {
         if let Some(b) = self.buf.back() {
             if b.0 != rid {
                 self.flush(out)?;
@@ -207,8 +221,13 @@ pub fn norm_line(fa: &mut Fasta, line: &[u8]) -> io::Result<(usize, i64, Vec<u8>
         return Err(fehler(Code::V002, "zu wenige Spalten"));
     }
     let chrom = std::str::from_utf8(f[0]).unwrap_or("");
-    let rid = fa.id(chrom).ok_or_else(|| fehler(Code::F001, format!("{chrom} fehlt in der Referenz")))?;
-    let pos1: i64 = std::str::from_utf8(f[1]).ok().and_then(|s| s.parse().ok()).ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))?;
+    let rid = fa
+        .id(chrom)
+        .ok_or_else(|| fehler(Code::F001, format!("{chrom} fehlt in der Referenz")))?;
+    let pos1: i64 = std::str::from_utf8(f[1])
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))?;
     let mut pos = (pos1 - 1).max(0) as u64;
     let mut als: Vec<Vec<u8>> = vec![f[3].to_vec()];
     if f[4] != b"." {
@@ -301,8 +320,14 @@ pub fn run(
                                 match fmt {
                                     OutFmt::B | OutFmt::U => data.extend_from_slice(&rec),
                                     _ => {
-                                        let ls = u32::from_le_bytes(rec[0..4].try_into().unwrap()) as usize;
-                                        if let Err(e) = bcf::decode(&h, &rec[8..8 + ls], &rec[8 + ls..], &mut data) {
+                                        let ls = u32::from_le_bytes(rec[0..4].try_into().unwrap())
+                                            as usize;
+                                        if let Err(e) = bcf::decode(
+                                            &h,
+                                            &rec[8..8 + ls],
+                                            &rec[8 + ls..],
+                                            &mut data,
+                                        ) {
                                             res = Err(e);
                                             break;
                                         }
@@ -387,7 +412,9 @@ pub fn run(
             let _ = job_tx.send((seq, batch));
         }
         drop(job_tx);
-        let wr = writer.join().map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+        let wr = writer
+            .join()
+            .map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
         if let Some(e) = read_err {
             return Err(e);
         }

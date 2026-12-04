@@ -29,7 +29,14 @@ impl<V> Default for KhMap<V> {
 
 impl<V> KhMap<V> {
     pub fn new() -> Self {
-        KhMap { keys: Vec::new(), vals: Vec::new(), flags: Vec::new(), size: 0, n_occupied: 0, upper_bound: 0 }
+        KhMap {
+            keys: Vec::new(),
+            vals: Vec::new(),
+            flags: Vec::new(),
+            size: 0,
+            n_occupied: 0,
+            upper_bound: 0,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -113,7 +120,9 @@ impl<V> KhMap<V> {
         } else {
             let last = i;
             let mut step = 0;
-            while self.flags[i] != Slot::Empty && (self.flags[i] == Slot::Deleted || self.keys[i] != key) {
+            while self.flags[i] != Slot::Empty
+                && (self.flags[i] == Slot::Deleted || self.keys[i] != key)
+            {
                 if self.flags[i] == Slot::Deleted {
                     site = i;
                 }
@@ -160,7 +169,9 @@ impl<V> KhMap<V> {
         let mut i = key as usize & mask;
         let last = i;
         let mut step = 0;
-        while self.flags[i] != Slot::Empty && (self.flags[i] == Slot::Deleted || self.keys[i] != key) {
+        while self.flags[i] != Slot::Empty
+            && (self.flags[i] == Slot::Deleted || self.keys[i] != key)
+        {
             step += 1;
             i = (i + step) & mask;
             if i == last {
@@ -191,7 +202,10 @@ impl<V> KhMap<V> {
 
     /// Schlüssel in Eimer-Reihenfolge (wie `kh_begin..kh_end`).
     pub fn keys_in_order(&self) -> Vec<u32> {
-        (0..self.n_buckets()).filter(|&i| self.flags[i] == Slot::Used).map(|i| self.keys[i]).collect()
+        (0..self.n_buckets())
+            .filter(|&i| self.flags[i] == Slot::Used)
+            .map(|i| self.keys[i])
+            .collect()
     }
 
     /// Einträge in Eimer-Reihenfolge.

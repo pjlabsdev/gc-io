@@ -35,7 +35,10 @@ pub fn build_fai<R: Read>(r: R) -> io::Result<Vec<FaiEntry>> {
             if let Some(e) = cur.take() {
                 out.push(e);
             }
-            let name_end = line.iter().position(|&c| c == b' ' || c == b'\t' || c == b'\n' || c == b'\r').unwrap_or(line.len());
+            let name_end = line
+                .iter()
+                .position(|&c| c == b' ' || c == b'\t' || c == b'\n' || c == b'\r')
+                .unwrap_or(line.len());
             cur = Some(FaiEntry {
                 name: String::from_utf8_lossy(&line[1..name_end]).into_owned(),
                 len: 0,
@@ -57,7 +60,10 @@ pub fn build_fai<R: Read>(r: R) -> io::Result<Vec<FaiEntry>> {
                     e.line_bases = bases;
                     e.line_width = n;
                 } else if last_short || bases > e.line_bases || (bases < e.line_bases && false) {
-                    return Err(fehler(Code::F001, format!("{}: ungleiche Zeilenlängen", e.name)));
+                    return Err(fehler(
+                        Code::F001,
+                        format!("{}: ungleiche Zeilenlängen", e.name),
+                    ));
                 }
                 if bases < e.line_bases {
                     last_short = true;
@@ -75,7 +81,12 @@ pub fn build_fai<R: Read>(r: R) -> io::Result<Vec<FaiEntry>> {
 
 pub fn fai_text(v: &[FaiEntry]) -> String {
     v.iter()
-        .map(|e| format!("{}\t{}\t{}\t{}\t{}\n", e.name, e.len, e.offset, e.line_bases, e.line_width))
+        .map(|e| {
+            format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                e.name, e.len, e.offset, e.line_bases, e.line_width
+            )
+        })
         .collect()
 }
 
@@ -87,8 +98,17 @@ pub fn parse_fai(t: &str) -> io::Result<Vec<FaiEntry>> {
             if f.len() < 5 {
                 return Err(fehler(Code::F001, format!("FAI-Zeile ungültig: {l}")));
             }
-            let n = |s: &str| s.parse::<u64>().map_err(|_| fehler(Code::F001, format!("FAI-Zahl ungültig: {l}")));
-            Ok(FaiEntry { name: f[0].into(), len: n(f[1])?, offset: n(f[2])?, line_bases: n(f[3])?, line_width: n(f[4])? })
+            let n = |s: &str| {
+                s.parse::<u64>()
+                    .map_err(|_| fehler(Code::F001, format!("FAI-Zahl ungültig: {l}")))
+            };
+            Ok(FaiEntry {
+                name: f[0].into(),
+                len: n(f[1])?,
+                offset: n(f[2])?,
+                line_bases: n(f[3])?,
+                line_width: n(f[4])?,
+            })
         })
         .collect()
 }
@@ -115,8 +135,18 @@ impl Fasta {
             let _ = std::fs::write(&fai, fai_text(&e));
             e
         };
-        let by_name = entries.iter().enumerate().map(|(i, e)| (e.name.clone(), i)).collect();
-        Ok(Fasta { f: File::open(p)?, entries, by_name, cache: None, win: None })
+        let by_name = entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.name.clone(), i))
+            .collect();
+        Ok(Fasta {
+            f: File::open(p)?,
+            entries,
+            by_name,
+            cache: None,
+            win: None,
+        })
     }
 
     pub fn id(&self, name: &str) -> Option<usize> {

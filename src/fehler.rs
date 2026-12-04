@@ -40,12 +40,16 @@ pub enum Code {
     A001,
     /// FASTA/FAI: Referenz fehlt oder Index passt nicht.
     F001,
-    /// CRAM: Datei beschädigt oder nicht unterstützte Version/Codec.
+    /// CRAM: Datei beschädigt.
     R001,
+    /// CRAM: MD5 der Referenz passt nicht zum Slice (falsche Referenz-FASTA).
+    R002,
+    /// CRAM: Version, Kodierung oder Blockmethode noch nicht unterstützt.
+    R003,
 }
 
 impl Code {
-    pub const ALLE: [Code; 16] = [
+    pub const ALLE: [Code; 18] = [
         Code::B001,
         Code::B002,
         Code::B003,
@@ -62,6 +66,8 @@ impl Code {
         Code::A001,
         Code::F001,
         Code::R001,
+        Code::R002,
+        Code::R003,
     ];
 
     pub fn name(self) -> &'static str {
@@ -82,6 +88,8 @@ impl Code {
             Code::A001 => "GCIO-A001",
             Code::F001 => "GCIO-F001",
             Code::R001 => "GCIO-R001",
+            Code::R002 => "GCIO-R002",
+            Code::R003 => "GCIO-R003",
         }
     }
 }
@@ -104,7 +112,11 @@ mod tests {
     fn jeder_code_steht_im_handbuch() {
         let doku = include_str!("../docs/fehlercodes.md");
         for c in Code::ALLE {
-            assert!(doku.contains(c.name()), "{} fehlt in docs/fehlercodes.md", c.name());
+            assert!(
+                doku.contains(c.name()),
+                "{} fehlt in docs/fehlercodes.md",
+                c.name()
+            );
         }
     }
 }

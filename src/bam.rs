@@ -97,11 +97,14 @@ fn read_raw<R: Read>(r: &mut R, out: &mut Vec<u8>) -> io::Result<bool> {
     }
     out.clear();
     out.resize(bs as usize, 0);
-    r.read_exact(out).map_err(|_| fehler(Code::A001, "Datensatz abgeschnitten"))?;
+    r.read_exact(out)
+        .map_err(|_| fehler(Code::A001, "Datensatz abgeschnitten"))?;
     let l_name = out[8] as usize;
     let n_cigar = u16::from_le_bytes([out[12], out[13]]) as usize;
     let l_seq = i32::from_le_bytes(out[16..20].try_into().unwrap());
-    if l_seq < 0 || 32 + l_name + 4 * n_cigar + (l_seq as usize).div_ceil(2) + l_seq as usize > out.len() {
+    if l_seq < 0
+        || 32 + l_name + 4 * n_cigar + (l_seq as usize).div_ceil(2) + l_seq as usize > out.len()
+    {
         return Err(fehler(Code::A001, "Feldlängen passen nicht zu block_size"));
     }
     Ok(true)
@@ -170,7 +173,11 @@ impl<'a> Record<'a> {
     }
     /// Ende wie htslib `bam_endpos` (unkartiert oder ohne Referenzlänge: pos + 1).
     pub fn end_pos(&self) -> i64 {
-        let rl = if self.flag() & 4 != 0 { 0 } else { self.ref_len() };
+        let rl = if self.flag() & 4 != 0 {
+            0
+        } else {
+            self.ref_len()
+        };
         self.pos() + if rl == 0 { 1 } else { rl }
     }
     fn seq_off(&self) -> usize {
@@ -193,7 +200,9 @@ impl<'a> Record<'a> {
     pub fn seq(&self) -> Vec<u8> {
         const T: &[u8; 16] = b"=ACMGRSVTWYHKDBN";
         let p = self.seq_packed();
-        (0..self.l_seq()).map(|i| T[((p[i / 2] >> (if i % 2 == 0 { 4 } else { 0 })) & 0xf) as usize]).collect()
+        (0..self.l_seq())
+            .map(|i| T[((p[i / 2] >> (if i % 2 == 0 { 4 } else { 0 })) & 0xf) as usize])
+            .collect()
     }
 }
 
@@ -207,14 +216,21 @@ pub struct Reader {
 
 impl Reader {
     pub fn open(path: impl AsRef<Path>, threads: usize) -> io::Result<Reader> {
-        Self::new(BufReader::with_capacity(1 << 20, File::open(path)?), threads)
+        Self::new(
+            BufReader::with_capacity(1 << 20, File::open(path)?),
+            threads,
+        )
     }
 
     pub fn new<R: Read + Send + 'static>(inner: R, threads: usize) -> io::Result<Reader> {
         let mut r = bgzf::MtReader::new(inner, threads);
         let header = read_header(&mut r)?;
         let header_end = r.virtual_position();
-        Ok(Reader { r, header, header_end })
+        Ok(Reader {
+            r,
+            header,
+            header_end,
+        })
     }
 
     /// Nächster Datensatz (Bytes ab refID). `false` am Ende.
@@ -255,7 +271,12 @@ impl<W: Write + Send + 'static> Writer<W> {
 
 impl Writer<io::BufWriter<File>> {
     pub fn create(path: impl AsRef<Path>, header: &Header, threads: usize) -> io::Result<Self> {
-        Self::new(io::BufWriter::with_capacity(1 << 20, File::create(path)?), header, threads, bgzf::DEFAULT_LEVEL)
+        Self::new(
+            io::BufWriter::with_capacity(1 << 20, File::create(path)?),
+            header,
+            threads,
+            bgzf::DEFAULT_LEVEL,
+        )
     }
 }
 
@@ -266,13 +287,23 @@ pub fn build_index(path: impl AsRef<Path>, min_shift: u32, threads: usize) -> io
         (Format::Bai, 14, 5)
     } else {
         let max = r.header.refs.iter().map(|x| x.1 as u64).max().unwrap_or(0);
-        (Format::Csi, min_shift, crate::vcf::csi_levels(min_shift, max))
+        (
+            Format::Csi,
+            min_shift,
+            crate::vcf::csi_levels(min_shift, max),
+        )
     };
     let mut idx = Index::new(fmt, r.header.refs.len(), r.header_end, ms, nl);
     let mut rec = Vec::new();
     while r.read_record(&mut rec)? {
         let b = Record(&rec);
-        idx.push(b.ref_id(), b.pos(), b.end_pos(), r.virtual_position(), b.flag() & 4 == 0)?;
+        idx.push(
+            b.ref_id(),
+            b.pos(),
+            b.end_pos(),
+            r.virtual_position(),
+            b.flag() & 4 == 0,
+        )?;
     }
     idx.finish(r.virtual_position());
     Ok(idx)
@@ -291,7 +322,11 @@ impl IndexedReader<BufReader<File>> {
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let p = path.as_ref();
         let s = p.to_string_lossy();
-        let cands = [format!("{s}.bai"), format!("{}.bai", s.trim_end_matches(".bam")), format!("{s}.csi")];
+        let cands = [
+            format!("{s}.bai"),
+            format!("{}.bai", s.trim_end_matches(".bam")),
+            format!("{s}.csi"),
+        ];
         let ip = cands
             .iter()
             .find(|c| Path::new(c).exists())
@@ -305,11 +340,22 @@ impl<R: Read + Seek> IndexedReader<R> {
     pub fn with_index(inner: R, index: Index) -> io::Result<Self> {
         let mut rd = bgzf::Reader::new(inner);
         let header = read_header(&mut rd)?;
-        Ok(IndexedReader { rd, header, index, rec: Vec::new() })
+        Ok(IndexedReader {
+            rd,
+            header,
+            index,
+            rec: Vec::new(),
+        })
     }
 
     /// Ruft `f` für jeden Datensatz auf, der [beg, end) auf `tid` überlappt.
-    pub fn query(&mut self, tid: usize, beg: i64, end: i64, mut f: impl FnMut(Record) -> io::Result<()>) -> io::Result<()> {
+    pub fn query(
+        &mut self,
+        tid: usize,
+        beg: i64,
+        end: i64,
+        mut f: impl FnMut(Record) -> io::Result<()>,
+    ) -> io::Result<()> {
         for c in self.index.query(tid, beg, end) {
             self.rd.seek_virtual(c.beg)?;
             while self.rd.virtual_position() < c.end {
@@ -329,6 +375,37 @@ impl<R: Read + Seek> IndexedReader<R> {
     }
 }
 
+const SEQ_PAIRS: [[u8; 2]; 256] = {
+    const T: &[u8; 16] = b"=ACMGRSVTWYHKDBN";
+    let mut t = [[0u8; 2]; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = [T[i >> 4], T[i & 15]];
+        i += 1;
+    }
+    t
+};
+
+/// Ganze Zahl als Dezimaltext anhängen (ohne `fmt`).
+#[inline]
+pub(crate) fn push_int(out: &mut Vec<u8>, v: i64) {
+    let mut t = [0u8; 20];
+    let mut i = 20;
+    let mut x = v.unsigned_abs();
+    loop {
+        i -= 1;
+        t[i] = b'0' + (x % 10) as u8;
+        x /= 10;
+        if x == 0 {
+            break;
+        }
+    }
+    if v < 0 {
+        out.push(b'-');
+    }
+    out.extend_from_slice(&t[i..]);
+}
+
 /// Formatiert einen Datensatz als SAM-Zeile wie `samtools view` (ohne Zeilenende).
 pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
     use std::io::Write as _;
@@ -341,12 +418,21 @@ pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
     };
     let rn = b.read_name();
     out.extend_from_slice(if rn.is_empty() { b"*" } else { rn });
-    let _ = write!(out, "\t{}\t{}\t{}\t{}\t", b.flag(), name(b.ref_id()), b.pos() + 1, b.mapq());
+    out.push(b'\t');
+    push_int(out, b.flag() as i64);
+    out.push(b'\t');
+    out.extend_from_slice(name(b.ref_id()).as_bytes());
+    out.push(b'\t');
+    push_int(out, b.pos() + 1);
+    out.push(b'\t');
+    push_int(out, b.mapq() as i64);
+    out.push(b'\t');
     if b.n_cigar() == 0 {
         out.push(b'*');
     } else {
         for c in b.cigar() {
-            let _ = write!(out, "{}{}", c >> 4, b"MIDNSHP=X???????"[(c & 0xf) as usize] as char);
+            push_int(out, (c >> 4) as i64);
+            out.push(b"MIDNSHP=X???????"[(c & 0xf) as usize]);
         }
     }
     out.push(b'\t');
@@ -358,18 +444,38 @@ pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
     } else {
         out.extend_from_slice(name(mr).as_bytes());
     }
-    let _ = write!(out, "\t{}\t{}\t", b.mate_pos() + 1, b.tlen());
-    if b.l_seq() == 0 {
+    out.push(b'\t');
+    push_int(out, b.mate_pos() + 1);
+    out.push(b'\t');
+    push_int(out, b.tlen() as i64);
+    out.push(b'\t');
+    let n = b.l_seq();
+    if n == 0 {
         out.push(b'*');
     } else {
-        out.extend_from_slice(&b.seq());
+        let p = b.seq_packed();
+        let st = out.len();
+        out.resize(st + n, 0);
+        let o = &mut out[st..];
+        for (k, &byte) in p[..n / 2].iter().enumerate() {
+            let t = &SEQ_PAIRS[byte as usize];
+            o[2 * k] = t[0];
+            o[2 * k + 1] = t[1];
+        }
+        if n % 2 == 1 {
+            o[n - 1] = SEQ_PAIRS[p[n / 2] as usize][0];
+        }
     }
     out.push(b'\t');
     let q = b.qual();
     if q.is_empty() || q[0] == 0xff {
         out.push(b'*');
     } else {
-        out.extend(q.iter().map(|&x| x + 33));
+        let st = out.len();
+        out.extend_from_slice(q);
+        for x in &mut out[st..] {
+            *x = x.wrapping_add(33);
+        }
     }
     let a = b.aux();
     let mut p = 0;
@@ -385,8 +491,14 @@ pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
                 b'C' => (a[p] as i64, 1),
                 b's' => (i16::from_le_bytes([a[p], a[p + 1]]) as i64, 2),
                 b'S' => (u16::from_le_bytes([a[p], a[p + 1]]) as i64, 2),
-                b'i' => (i32::from_le_bytes(a[p..p + 4].try_into().unwrap()) as i64, 4),
-                b'I' => (u32::from_le_bytes(a[p..p + 4].try_into().unwrap()) as i64, 4),
+                b'i' => (
+                    i32::from_le_bytes(a[p..p + 4].try_into().unwrap()) as i64,
+                    4,
+                ),
+                b'I' => (
+                    u32::from_le_bytes(a[p..p + 4].try_into().unwrap()) as i64,
+                    4,
+                ),
                 _ => (0, 0),
             }
         };
@@ -398,7 +510,8 @@ pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
             }
             b'c' | b'C' | b's' | b'S' | b'i' | b'I' => {
                 let (v, n) = rd_i(p, t);
-                let _ = write!(out, "i:{v}");
+                out.extend_from_slice(b"i:");
+                push_int(out, v);
                 p += n;
             }
             b'f' => {
@@ -410,7 +523,11 @@ pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
             b'Z' | b'H' => {
                 out.push(t);
                 out.push(b':');
-                let e = a[p..].iter().position(|&c| c == 0).map(|x| p + x).unwrap_or(a.len());
+                let e = a[p..]
+                    .iter()
+                    .position(|&c| c == 0)
+                    .map(|x| p + x)
+                    .unwrap_or(a.len());
                 out.extend_from_slice(&a[p..e]);
                 p = e + 1;
             }
@@ -427,7 +544,7 @@ pub fn to_sam(h: &Header, b: Record, out: &mut Vec<u8>) {
                         p += 4;
                     } else {
                         let (v, k) = rd_i(p, st);
-                        let _ = write!(out, "{v}");
+                        push_int(out, v);
                         p += k;
                     }
                 }
@@ -469,7 +586,10 @@ mod tests {
 
     #[test]
     fn rundreise_und_felder() {
-        let h = Header { text: b"@HD\tVN:1.6\tSO:coordinate\n".to_vec(), refs: vec![("chr1".into(), 1000)] };
+        let h = Header {
+            text: b"@HD\tVN:1.6\tSO:coordinate\n".to_vec(),
+            refs: vec![("chr1".into(), 1000)],
+        };
         let r1 = rec(0, 10, 0, &[(5 << 4), (2 << 4) | 2], b"ACGTA");
         let r2 = rec(-1, -1, 4, &[], b"NNN");
         let mut w = Writer::new(Vec::new(), &h, 2, 6).unwrap();
@@ -491,7 +611,9 @@ mod tests {
 
     #[test]
     fn kaputte_bam() {
-        let e = Reader::new(std::io::Cursor::new(vec![0u8; 40]), 1).err().unwrap();
+        let e = Reader::new(std::io::Cursor::new(vec![0u8; 40]), 1)
+            .err()
+            .unwrap();
         assert!(e.to_string().starts_with("GCIO-B001"), "{e}");
     }
 }
