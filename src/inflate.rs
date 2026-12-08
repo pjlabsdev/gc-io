@@ -469,15 +469,15 @@ fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usize) ->
         return Ok(Err(o));
     }
     // Zeiger statt Indizes: weniger lebende Werte im Inneren, damit auf x86 (16 Register)
-    // nichts mehr auf den Stapel ausweicht.
+    // nichts auf den Stapel ausweicht.
     let o0 = out.as_mut_ptr();
     let s0 = src.as_ptr();
     let lp = lit.as_ptr();
     let dp = dist.as_ptr();
     let (mut buf, mut n) = (b.buf, b.n);
-    // SAFETY: ip <= in_end garantiert 8 lesbare Bytes; op <= out_end garantiert RESERVE_OUT
-    // schreibbare Bytes; Tabellenindizes sind durch die Masken bzw. den Tabellenaufbau
-    // (Untertabellen liegen vollständig in der Tabelle) begrenzt.
+    // SAFETY: Je Runde höchstens zwei Nachfüllungen; ip <= in_end vor der ersten lässt für
+    // beide 8 lesbare Bytes. op <= out_end garantiert RESERVE_OUT schreibbare Bytes.
+    // Tabellenindizes sind durch die Masken bzw. den Tabellenaufbau begrenzt.
     unsafe {
         let in_end = s0.add(src.len() - RESERVE_IN);
         let out_end = o0.add(olen - RESERVE_OUT);
@@ -491,18 +491,6 @@ fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usize) ->
                 return $r(op.offset_from(o0) as usize);
             }};
         }
-        macro_rules! suche {
-            ($tab:expr, $m:expr, $tb:expr) => {{
-                let mut e = *$tab.add((buf & $m) as usize);
-                if e & F_SUB != 0 {
-                    e = *$tab.add(
-                        ((e >> 16) & 0x7fff) as usize
-                            + ((buf >> $tb) & ((1u64 << ((e >> 8) & 15)) - 1)) as usize,
-                    );
-                }
-                e
-            }};
-        }
         macro_rules! nachfuellen {
             () => {{
                 let w = (ip as *const u64).read_unaligned().to_le();
@@ -511,60 +499,93 @@ fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usize) ->
                 n |= 56;
             }};
         }
-        // Der nächste Haupttabellen-Eintrag wird vorab geladen, sobald genug Bits da sind;
-        // Nachfüllen ändert die unteren Bits nicht, der Eintrag bleibt also gültig.
+        // Verbrauchen vor dem Prüfen der Art (wie libdeflate): Die Bits eines Eintrags werden
+        // sofort entfernt, `alt` hält den Puffer davor für die Zusatzbits. Bitbudget nach dem
+        // Nachfüllen ≥ 56: drei Haupttabellen-Literale (33) plus Vorabeintrag (11) passen.
+        macro_rules! nimm {
+            ($e:expr) => {{
+                buf >>= $e & 63;
+                n -= $e & 0xff;
+            }};
+        }
         nachfuellen!();
         let mut e = *lp.add((buf & lm) as usize);
         while ip <= in_end && op <= out_end {
             nachfuellen!();
-            if e & F_SUB != 0 {
-                e = *lp.add(
-                    ((e >> 16) & 0x7fff) as usize
-                        + ((buf >> LITLEN_BITS) & ((1u64 << ((e >> 8) & 15)) - 1)) as usize,
+            let mut alt = buf;
+            nimm!(e);
+            if e & F_LIT != 0 {
+                let l = e >> 16;
+                e = *lp.add((buf & lm) as usize);
+                alt = buf;
+                nimm!(e);
+                *op = l as u8;
+                op = op.add(1);
+                if e & F_LIT != 0 {
+                    let l = e >> 16;
+                    e = *lp.add((buf & lm) as usize);
+                    alt = buf;
+                    nimm!(e);
+                    *op = l as u8;
+                    op = op.add(1);
+                    if e & F_LIT != 0 {
+                        let l = e >> 16;
+                        e = *lp.add((buf & lm) as usize);
+                        *op = l as u8;
+                        op = op.add(1);
+                        continue;
+                    }
+                }
+            }
+            // `e` ist verbraucht und kein Haupttabellen-Literal.
+            if e & (F_SUB | F_EOB | F_BAD) != 0 {
+                if e & F_SUB != 0 {
+                    // Untertabellen-Einträge tragen die volle Codelänge: vom Puffer vor dem
+                    // Zeiger aus nachschlagen und verbrauchen.
+                    n += e & 0xff;
+                    let s = *lp.add(
+                        ((e >> 16) & 0x7fff) as usize
+                            + ((alt >> LITLEN_BITS) & ((1u64 << ((e >> 8) & 15)) - 1)) as usize,
+                    );
+                    buf = alt;
+                    e = s;
+                    nimm!(e);
+                    if e & F_LIT != 0 {
+                        let l = e >> 16;
+                        e = *lp.add((buf & lm) as usize);
+                        *op = l as u8;
+                        op = op.add(1);
+                        continue;
+                    }
+                    if e & (F_EOB | F_BAD) != 0 {
+                        if e & F_BAD != 0 {
+                            return Err(Fehler::Daten);
+                        }
+                        fertig!(|x| Ok(Ok(x)));
+                    }
+                } else if e & F_BAD != 0 {
+                    return Err(Fehler::Daten);
+                } else {
+                    fertig!(|x| Ok(Ok(x)));
+                }
+            }
+            let len = wert(e, alt);
+            nachfuellen!();
+            let mut d = *dp.add((buf & dm) as usize);
+            if d & F_SUB != 0 {
+                d = *dp.add(
+                    ((d >> 16) & 0x7fff) as usize
+                        + ((buf >> DIST_BITS) & ((1u64 << ((d >> 8) & 15)) - 1)) as usize,
                 );
             }
-            if e & F_LIT != 0 {
-                let l = e & 0xff;
-                buf >>= l;
-                n -= l;
-                *op = (e >> 16) as u8;
-                op = op.add(1);
-                e = suche!(lp, lm, LITLEN_BITS);
-                if e & F_LIT != 0 {
-                    let l = e & 0xff;
-                    buf >>= l;
-                    n -= l;
-                    *op = (e >> 16) as u8;
-                    op = op.add(1);
-                    e = *lp.add((buf & lm) as usize);
-                }
-                continue;
-            }
-            if e & (F_EOB | F_BAD) != 0 {
-                if e & F_BAD != 0 {
-                    return Err(Fehler::Daten);
-                }
-                let l = e & 0xff;
-                buf >>= l;
-                n -= l;
-                fertig!(|x| Ok(Ok(x)));
-            }
-            let len = wert(e, buf);
-            let l = e & 0xff;
-            buf >>= l;
-            n -= l;
-            let d = suche!(dp, dm, DIST_BITS);
             if d & F_BAD != 0 {
                 return Err(Fehler::Daten);
             }
             let dst = wert(d, buf);
-            let l = d & 0xff;
-            buf >>= l;
-            n -= l;
+            nimm!(d);
             if dst > op.offset_from(o0) as usize {
                 return Err(Fehler::Daten);
             }
-            nachfuellen!();
             e = *lp.add((buf & lm) as usize);
             let mut s = op.sub(dst) as *const u8;
             let mut t = op;
