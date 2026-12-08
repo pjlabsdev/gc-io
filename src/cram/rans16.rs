@@ -283,10 +283,26 @@ pub(crate) fn unpack(
             if out_len.div_ceil(per) > data.len() {
                 return Err(kaputt("PACK-Daten zu kurz"));
             }
-            let mut out = Vec::with_capacity(out_len);
-            for i in 0..out_len {
-                let c = data[i / per] >> ((i % per) * bits);
-                out.push(map[(c & m) as usize]);
+            // Tabelle je Eingangsbyte: die `per` Ausgabebytes als ein Wort, dann wortweise
+            // schreiben (vorher Byte für Byte mit Division, ~13 % der CRAM-Zeit).
+            let mut tab = [0u64; 256];
+            for (v, t) in tab.iter_mut().enumerate() {
+                let mut w = 0u64;
+                for k in 0..per {
+                    let c = (v >> (k * bits)) as u8 & m;
+                    w |= (map[c as usize] as u64) << (8 * k);
+                }
+                *t = w;
+            }
+            let full = out_len / per;
+            let mut out = vec![0u8; full * per + 8];
+            for (i, &c) in data[..full].iter().enumerate() {
+                out[i * per..i * per + 8].copy_from_slice(&tab[c as usize].to_le_bytes());
+            }
+            out.truncate(full * per);
+            if full * per < out_len {
+                let w = tab[data[full] as usize].to_le_bytes();
+                out.extend_from_slice(&w[..out_len - full * per]);
             }
             Ok(out)
         }
