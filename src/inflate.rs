@@ -13,7 +13,7 @@ const DIST_BITS: u32 = 8;
 const PRE_BITS: u32 = 7;
 
 // Eintrag (u32): Bits 0..8 zu verbrauchende Bits (Code + Zusatzbits), 8..12 Codelänge,
-// 12 Blockende, 13 Untertabelle, 14 ungültig, 16..31 Wert (Literal, Basislänge/-abstand,
+// 12 Blockende, 13 Untertabelle, 14 ungültig, 16..31 Wert (Basislänge/-abstand,
 // Untertabellen-Start), 31 Literal. Der Zusatzwert ist `(buf & maske(gesamt)) >> codelänge`.
 const F_LIT: u32 = 1 << 31;
 const F_EOB: u32 = 1 << 12;
@@ -431,6 +431,13 @@ fn schnell_wahl(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usiz
         // SAFETY: BMI2 ist vorhanden.
         return unsafe { schnell_bmi2(b, lit, dist, out, o) };
     }
+    schnell_eigen(b, lit, dist, out, o)
+}
+
+/// Eigene, nicht eingebettete Fassung: in `inflate` eingebettet fehlen dem Compiler die
+/// Register (auf ARM lag der Ausgabezeiger je Literal auf dem Stapel).
+#[inline(never)]
+fn schnell_eigen(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usize) -> Schnell {
     schnell(b, lit, dist, out, o)
 }
 
@@ -449,107 +456,139 @@ unsafe fn schnell_bmi2(
 /// Schneller Weg ohne Grenzprüfungen im Inneren. Läuft, solange Eingang und Ausgabe die
 /// Reserven haben; `Ok(Err(o))` heißt: Reserve erreicht, mit dem sicheren Weg weiter.
 #[inline(always)]
-fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], mut o: usize) -> Schnell {
+fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usize) -> Schnell {
     let olen = out.len();
     let src = b.d;
     if src.len() < RESERVE_IN || olen < RESERVE_OUT {
         return Ok(Err(o));
     }
-    let in_end = src.len() - RESERVE_IN;
-    let out_end = olen - RESERVE_OUT;
     let lm = (1u64 << LITLEN_BITS) - 1;
     let dm = (1u64 << DIST_BITS) - 1;
     assert!(lit.len() >= 1 << LITLEN_BITS && dist.len() >= 1 << DIST_BITS);
-    let op = out.as_mut_ptr();
-    let sp = src.as_ptr();
-    let (mut buf, mut n, mut p) = (b.buf, b.n, b.p);
-    // SAFETY: p <= in_end garantiert 8 lesbare Bytes; o <= out_end garantiert RESERVE_OUT
-    // schreibbare Bytes; Tabellenindizes sind durch die Masken bzw. den Tabellenaufbau
-    // (Untertabellen liegen vollständig in der Tabelle) begrenzt.
+    if b.p > src.len() - RESERVE_IN || o > olen - RESERVE_OUT {
+        return Ok(Err(o));
+    }
+    // Zeiger statt Indizes: weniger lebende Werte im Inneren, damit auf x86 (16 Register)
+    // nichts auf den Stapel ausweicht.
+    let o0 = out.as_mut_ptr();
+    let s0 = src.as_ptr();
+    let lp = lit.as_ptr();
+    let dp = dist.as_ptr();
+    let (mut buf, mut n) = (b.buf, b.n);
+    // SAFETY: Je Runde höchstens zwei Nachfüllungen; ip <= in_end vor der ersten lässt für
+    // beide 8 lesbare Bytes. op <= out_end garantiert RESERVE_OUT schreibbare Bytes.
+    // Tabellenindizes sind durch die Masken bzw. den Tabellenaufbau begrenzt.
     unsafe {
-        macro_rules! suche {
-            ($tab:expr, $m:expr, $tb:expr) => {{
-                let mut e = *$tab.get_unchecked((buf & $m) as usize);
-                if e & F_SUB != 0 {
-                    e = *$tab.get_unchecked(
-                        ((e >> 16) & 0x7fff) as usize
-                            + ((buf >> $tb) & ((1u64 << ((e >> 8) & 15)) - 1)) as usize,
-                    );
-                }
-                e
+        let in_end = s0.add(src.len() - RESERVE_IN);
+        let out_end = o0.add(olen - RESERVE_OUT);
+        let mut ip = s0.add(b.p);
+        let mut op = o0.add(o);
+        macro_rules! fertig {
+            ($r:expr) => {{
+                b.buf = buf;
+                b.n = n;
+                b.p = ip.offset_from(s0) as usize;
+                return $r(op.offset_from(o0) as usize);
             }};
         }
         macro_rules! nachfuellen {
             () => {{
-                let w = (sp.add(p) as *const u64).read_unaligned().to_le();
+                let w = (ip as *const u64).read_unaligned().to_le();
                 buf |= w << n;
-                p += ((63 - n) >> 3) as usize;
+                ip = ip.add(((63 - n) >> 3) as usize);
                 n |= 56;
             }};
         }
-        // Der nächste Haupttabellen-Eintrag wird vorab geladen, sobald genug Bits da sind;
-        // Nachfüllen ändert die unteren Bits nicht, der Eintrag bleibt also gültig.
-        if p > in_end || o > out_end {
-            return Ok(Err(o));
+        // Verbrauchen vor dem Prüfen der Art (wie libdeflate): Die Bits eines Eintrags werden
+        // sofort entfernt, `alt` hält den Puffer davor für die Zusatzbits. Bitbudget nach dem
+        // Nachfüllen ≥ 56: drei Haupttabellen-Literale (33) plus Vorabeintrag (11) passen.
+        macro_rules! nimm {
+            ($e:expr) => {{
+                buf >>= $e & 63;
+                n -= $e & 0xff;
+            }};
         }
         nachfuellen!();
-        let mut e = *lit.get_unchecked((buf & lm) as usize);
-        while p <= in_end && o <= out_end {
+        let mut e = *lp.add((buf & lm) as usize);
+        while ip <= in_end && op <= out_end {
             nachfuellen!();
-            if e & F_SUB != 0 {
-                e = *lit.get_unchecked(
-                    ((e >> 16) & 0x7fff) as usize
-                        + ((buf >> LITLEN_BITS) & ((1u64 << ((e >> 8) & 15)) - 1)) as usize,
+            let mut alt = buf;
+            nimm!(e);
+            if e & F_LIT != 0 {
+                let l = e >> 16;
+                e = *lp.add((buf & lm) as usize);
+                alt = buf;
+                nimm!(e);
+                *op = l as u8;
+                op = op.add(1);
+                if e & F_LIT != 0 {
+                    let l = e >> 16;
+                    e = *lp.add((buf & lm) as usize);
+                    alt = buf;
+                    nimm!(e);
+                    *op = l as u8;
+                    op = op.add(1);
+                    if e & F_LIT != 0 {
+                        let l = e >> 16;
+                        e = *lp.add((buf & lm) as usize);
+                        *op = l as u8;
+                        op = op.add(1);
+                        continue;
+                    }
+                }
+            }
+            // `e` ist verbraucht und kein Haupttabellen-Literal.
+            if e & (F_SUB | F_EOB | F_BAD) != 0 {
+                if e & F_SUB != 0 {
+                    // Untertabellen-Einträge tragen die volle Codelänge: vom Puffer vor dem
+                    // Zeiger aus nachschlagen und verbrauchen.
+                    n += e & 0xff;
+                    let s = *lp.add(
+                        ((e >> 16) & 0x7fff) as usize
+                            + ((alt >> LITLEN_BITS) & ((1u64 << ((e >> 8) & 15)) - 1)) as usize,
+                    );
+                    buf = alt;
+                    e = s;
+                    nimm!(e);
+                    if e & F_LIT != 0 {
+                        let l = e >> 16;
+                        e = *lp.add((buf & lm) as usize);
+                        *op = l as u8;
+                        op = op.add(1);
+                        continue;
+                    }
+                    if e & (F_EOB | F_BAD) != 0 {
+                        if e & F_BAD != 0 {
+                            return Err(Fehler::Daten);
+                        }
+                        fertig!(|x| Ok(Ok(x)));
+                    }
+                } else if e & F_BAD != 0 {
+                    return Err(Fehler::Daten);
+                } else {
+                    fertig!(|x| Ok(Ok(x)));
+                }
+            }
+            let len = wert(e, alt);
+            nachfuellen!();
+            let mut d = *dp.add((buf & dm) as usize);
+            if d & F_SUB != 0 {
+                d = *dp.add(
+                    ((d >> 16) & 0x7fff) as usize
+                        + ((buf >> DIST_BITS) & ((1u64 << ((d >> 8) & 15)) - 1)) as usize,
                 );
             }
-            if e & F_LIT != 0 {
-                let l = e & 0xff;
-                buf >>= l;
-                n -= l;
-                *op.add(o) = (e >> 16) as u8;
-                o += 1;
-                e = suche!(lit, lm, LITLEN_BITS);
-                if e & F_LIT != 0 {
-                    let l = e & 0xff;
-                    buf >>= l;
-                    n -= l;
-                    *op.add(o) = (e >> 16) as u8;
-                    o += 1;
-                    e = *lit.get_unchecked((buf & lm) as usize);
-                }
-                continue;
-            }
-            if e & (F_EOB | F_BAD) != 0 {
-                if e & F_BAD != 0 {
-                    return Err(Fehler::Daten);
-                }
-                let l = e & 0xff;
-                buf >>= l;
-                n -= l;
-                b.buf = buf;
-                b.n = n;
-                b.p = p;
-                return Ok(Ok(o));
-            }
-            let len = wert(e, buf);
-            let l = e & 0xff;
-            buf >>= l;
-            n -= l;
-            let d = suche!(dist, dm, DIST_BITS);
             if d & F_BAD != 0 {
                 return Err(Fehler::Daten);
             }
             let dst = wert(d, buf);
-            let l = d & 0xff;
-            buf >>= l;
-            n -= l;
-            if dst > o {
+            nimm!(d);
+            if dst > op.offset_from(o0) as usize {
                 return Err(Fehler::Daten);
             }
-            nachfuellen!();
-            e = *lit.get_unchecked((buf & lm) as usize);
-            let mut s = op.add(o - dst) as *const u8;
-            let mut t = op.add(o);
+            e = *lp.add((buf & lm) as usize);
+            let mut s = op.sub(dst) as *const u8;
+            let mut t = op;
             let end = t.add(len);
             if dst >= 8 {
                 // Jeder 8-Byte-Schritt liest nur bereits Geschriebenes. Die ersten 40 Bytes
@@ -584,13 +623,10 @@ fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], mut o: usize
                     t = t.add(1);
                 }
             }
-            o += len;
+            op = end;
         }
+        fertig!(|x| Ok(Err(x)));
     }
-    b.buf = buf;
-    b.n = n;
-    b.p = p;
-    Ok(Err(o))
 }
 
 fn langsam(

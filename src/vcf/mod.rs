@@ -509,6 +509,18 @@ impl Drop for Writer {
 /// Wandelt VCF-Zeilen in BCF um und kodiert dabei auf `threads` Fäden.
 /// Ergebnis byte-gleich zum Weg über [`Writer::write_line`]: Braucht ein Paket eine
 /// fehlende Kopfzeile, wird es der Reihe nach mit dem Kopf des Schreibers neu kodiert.
+/// Zeilen eines Textblocks (mit memchr), ohne `\n` und ohne `\r` am Ende.
+pub(crate) fn zeilen(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut anf = 0usize;
+    memchr::memchr_iter(b'\n', b)
+        .chain(std::iter::once(b.len()))
+        .map(move |e| {
+            let l = &b[anf.min(e)..e];
+            anf = e + 1;
+            l.strip_suffix(b"\r").unwrap_or(l)
+        })
+}
+
 pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<()> {
     use std::collections::BTreeMap;
     use std::sync::mpsc::sync_channel;
@@ -534,7 +546,7 @@ pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
                     let (nd, nc) = (h.dict.len(), h.contigs.len());
                     let mut out = Vec::with_capacity(lines.len());
                     let mut res = Ok(Some(()));
-                    for l in lines.split(|&c| c == b'\n') {
+                    for l in zeilen(&lines) {
                         if l.is_empty() {
                             continue;
                         }
@@ -568,7 +580,7 @@ pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
                     match r? {
                         Some(bytes) => w.sink().write_all(&bytes)?,
                         None => {
-                            for l in lines.split(|&c| c == b'\n') {
+                            for l in zeilen(&lines) {
                                 if !l.is_empty() {
                                     w.write_line(l)?;
                                 }
@@ -581,24 +593,15 @@ pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
             Ok(())
         });
         let mut seq = 0u64;
-        let mut batch = Vec::with_capacity(BATCH_BYTES + (1 << 16));
-        let mut line = Vec::new();
         let mut read_err = None;
         loop {
-            match r.read_line(&mut line) {
+            let mut batch = Vec::with_capacity(BATCH_BYTES + (1 << 16));
+            match r.read_text_chunk(&mut batch, BATCH_BYTES) {
                 Ok(true) => {
-                    batch.extend_from_slice(&line);
-                    batch.push(b'\n');
-                    if batch.len() >= BATCH_BYTES {
-                        let b = std::mem::replace(
-                            &mut batch,
-                            Vec::with_capacity(BATCH_BYTES + (1 << 16)),
-                        );
-                        if job_tx.send((seq, b)).is_err() {
-                            break;
-                        }
-                        seq += 1;
+                    if job_tx.send((seq, batch)).is_err() {
+                        break;
                     }
+                    seq += 1;
                 }
                 Ok(false) => break,
                 Err(e) => {
@@ -606,9 +609,6 @@ pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
                     break;
                 }
             }
-        }
-        if read_err.is_none() && !batch.is_empty() {
-            let _ = job_tx.send((seq, batch));
         }
         drop(job_tx);
         let wr = writer

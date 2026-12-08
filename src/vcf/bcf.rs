@@ -162,8 +162,40 @@ fn parse_f32(s: &[u8]) -> u32 {
     }
 }
 
-fn split(s: &[u8], c: u8) -> impl Iterator<Item = &[u8]> {
-    s.split(move |&x| x == c)
+/// Zerlegt an einem Trennzeichen (memchr; gleiche Teile wie `slice::split`).
+fn split(s: &[u8], c: u8) -> Teile<'_> {
+    Teile {
+        s,
+        c,
+        fertig: false,
+    }
+}
+
+pub(crate) struct Teile<'a> {
+    s: &'a [u8],
+    c: u8,
+    fertig: bool,
+}
+
+impl<'a> Iterator for Teile<'a> {
+    type Item = &'a [u8];
+    #[inline]
+    fn next(&mut self) -> Option<&'a [u8]> {
+        if self.fertig {
+            return None;
+        }
+        match memchr::memchr(self.c, self.s) {
+            Some(p) => {
+                let t = &self.s[..p];
+                self.s = &self.s[p + 1..];
+                Some(t)
+            }
+            None => {
+                self.fertig = true;
+                Some(self.s)
+            }
+        }
+    }
 }
 
 /// Kodiert eine VCF-Datenzeile (ohne Zeilenende) als BCF-Datensatz inklusive der beiden
@@ -548,6 +580,107 @@ pub fn fmt_g(out: &mut Vec<u8>, v: f32) {
         out.extend_from_slice(if v.is_sign_negative() { b"-0" } else { b"0" });
         return;
     }
+    if schnell_g() && g_schnell(out, v) {
+        return;
+    }
+    fmt_g_langsam(out, v);
+}
+
+fn schnell_g() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("GCIO_FMT_G").map_or(true, |x| x != "0"))
+}
+
+/// `%g` ohne Formatiermaschinerie für Werte mit Zehnerexponent -4..5 (fast alle Werte in
+/// VCF/SAM): `v * 10^(5-X)` exakt als Ganzzahl gerundet (halb auf gerade, wie printf),
+/// daraus sechs Ziffern mit Komma. Sonst `false` und der allgemeine Weg.
+fn g_schnell(out: &mut Vec<u8>, v: f64) -> bool {
+    let f = v as f32;
+    let bits = f.to_bits();
+    let be = ((bits >> 23) & 0xff) as i32;
+    if be == 0 || be == 255 {
+        return false;
+    }
+    let m = ((bits & 0x7f_ffff) | 0x80_0000) as u128;
+    let e2 = be - 150; // |v| = m * 2^e2
+    let a = v.abs();
+    let mut x = a.log10().floor() as i32;
+    let rund = |x: i32| -> Option<u128> {
+        if !(-4..=5).contains(&x) {
+            return None;
+        }
+        let n = m * 10u128.pow((5 - x) as u32);
+        Some(if e2 >= 0 {
+            n << e2
+        } else {
+            let sh = (-e2) as u32;
+            if sh >= 120 {
+                return None;
+            }
+            let q = n >> sh;
+            let r = n - (q << sh);
+            let half = 1u128 << (sh - 1);
+            if r > half || (r == half && q & 1 == 1) {
+                q + 1
+            } else {
+                q
+            }
+        })
+    };
+    let mut r = match rund(x) {
+        Some(r) => r,
+        None => return false,
+    };
+    if r < 100_000 {
+        x -= 1;
+        r = match rund(x) {
+            Some(r) => r,
+            None => return false,
+        };
+    }
+    if r >= 1_000_000 {
+        x += 1;
+        r = match rund(x) {
+            Some(r) => r,
+            None => return false,
+        };
+    }
+    if !(100_000..1_000_000).contains(&r) {
+        return false;
+    }
+    // r hat sechs Ziffern; Komma nach 1 + x Ziffern (x < 0: führende Nullen).
+    let mut d = [0u8; 6];
+    let mut t = r as u32;
+    for k in (0..6).rev() {
+        d[k] = b'0' + (t % 10) as u8;
+        t /= 10;
+    }
+    if v < 0.0 {
+        out.push(b'-');
+    }
+    let ganz = x + 1;
+    let mut nach: &[u8];
+    if ganz > 0 {
+        out.extend_from_slice(&d[..ganz as usize]);
+        nach = &d[ganz as usize..];
+    } else {
+        out.push(b'0');
+        nach = &d[..];
+    }
+    while let [rest @ .., b'0'] = nach {
+        nach = rest;
+    }
+    if !nach.is_empty() || ganz <= 0 {
+        out.push(b'.');
+        for _ in 0..(-ganz).max(0) {
+            out.push(b'0');
+        }
+        out.extend_from_slice(nach);
+    }
+    true
+}
+
+fn fmt_g_langsam(out: &mut Vec<u8>, v: f64) {
     let e = format!("{:.5e}", v);
     let (mant, exp) = e.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
@@ -877,6 +1010,56 @@ mod tests {
             let mut o = Vec::new();
             fmt_g(&mut o, v);
             assert_eq!(std::str::from_utf8(&o).unwrap(), s, "{v}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod g_test {
+    use super::*;
+
+    fn beide(v: f32) {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        if g_schnell(&mut a, v as f64) {
+            fmt_g_langsam(&mut b, v as f64);
+            assert_eq!(
+                String::from_utf8_lossy(&a),
+                String::from_utf8_lossy(&b),
+                "Wert {v:e} (Bits {:#x})",
+                v.to_bits()
+            );
+        }
+    }
+
+    /// Schneller `%g`-Weg gleich dem allgemeinen: Zufallsbits, Dezimalwerte, Grenzen.
+    #[test]
+    fn g_schnell_wie_printf() {
+        let n: u32 = std::env::var("GCIO_FUZZ_N")
+            .ok()
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(300_000);
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            beide(f32::from_bits(x as u32));
+            // Bereich 1e-5..1e7 dicht abdecken
+            let e = (x >> 40) as i32 % 13 - 6;
+            let m = (x >> 8) as u32 % 2_000_000;
+            beide(m as f32 * 10f32.powi(e));
+            beide(-(m as f32) * 10f32.powi(e));
+        }
+        for k in -6..8 {
+            let p = 10f64.powi(k);
+            for d in [-1i32, 0, 1] {
+                let v = (p as f32).to_bits() as i64 + d as i64;
+                beide(f32::from_bits(v as u32));
+            }
+            for w in [0.5f64, 9.999995, 9.999994, 9.999996, 1.000005, 0.999999] {
+                beide((w * p) as f32);
+            }
         }
     }
 }

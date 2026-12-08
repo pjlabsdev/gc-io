@@ -356,7 +356,7 @@ pub struct CompHdr {
     sm: [[u8; 4]; 5],
     tl: Vec<Vec<[u8; 3]>>,
     ds: Vec<Option<Codec>>,
-    tags: HashMap<i32, Codec>,
+    tags: HashMap<i32, Codec, TagHash>,
 }
 
 impl CompHdr {
@@ -370,7 +370,7 @@ impl CompHdr {
             sm: [*b"CGTN", *b"AGTN", *b"ACTN", *b"ACGN", *b"ACGT"],
             tl: Vec::new(),
             ds: vec![None; N_DS],
-            tags: HashMap::new(),
+            tags: HashMap::default(),
         };
         // Erhaltungskarte
         let size = itf8(d, &mut p)? as usize;
@@ -623,6 +623,42 @@ struct Bufs {
     tmp: Vec<u8>,
 }
 
+impl Bufs {
+    fn leeren(&mut self) {
+        self.names.clear();
+        self.seqs.clear();
+        self.quals.clear();
+        self.aux.clear();
+        self.cigar.clear();
+        self.tmp.clear();
+    }
+}
+
+/// Schlüssel der Tag-Tabelle sind drei Bytes als i32: ein Multiplizieren reicht als Hash
+/// (SipHash kostete ~2 % der CRAM-Zeit, ein Nachschlagen je Tag und Datensatz).
+#[derive(Default, Clone, Copy)]
+struct TagHasher(u64);
+
+impl std::hash::Hasher for TagHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, b: &[u8]) {
+        for &x in b {
+            self.0 = (self.0 ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_i32(&mut self, v: i32) {
+        self.0 = (v as u32 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type TagHash = std::hash::BuildHasherDefault<TagHasher>;
+
+thread_local! {
+    static BUFS: std::cell::RefCell<Bufs> = std::cell::RefCell::new(Bufs::default());
+}
+
 #[inline]
 fn push_uint(v: &mut Vec<u8>, mut x: u32) {
     let mut t = [0u8; 10];
@@ -813,7 +849,9 @@ fn decode_slice(
         }
     }
 
-    let mut bufs = Bufs::default();
+    // Puffer je Faden wiederverwenden (vorher je Slice neu und schrittweise vergrößert).
+    let mut bufs = BUFS.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    bufs.leeren();
     let mut recs: Vec<Rec> = Vec::with_capacity(nrec);
     let mut last_apos = sh.start;
     // Ganze Chromosomen für Slices mit mehreren Referenzen (ref_id -2).
@@ -978,6 +1016,7 @@ fn decode_slice(
     for (i, cr) in recs.iter().enumerate() {
         write_bam(ctx, &sh, &recs, i, cr, &bufs, out)?;
     }
+    BUFS.with(|b| *b.borrow_mut() = bufs);
     Ok(nrec)
 }
 
@@ -1812,9 +1851,20 @@ pub struct MtReader {
     pos: usize,
     done: bool,
     handles: Vec<JoinHandle<()>>,
+    /// Zurückgegebene Puffer für die Arbeitsfäden (siehe [`MtReader::recycle`]).
+    pool: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl MtReader {
+    /// Gibt einen von [`MtReader::next_batch`] gelieferten Puffer zur Wiederverwendung
+    /// zurück (optional; spart frischen Speicher je Container).
+    pub fn recycle(&self, v: Vec<u8>) {
+        let mut p = self.pool.lock().unwrap();
+        if p.len() < 16 && v.capacity() > 0 {
+            p.push(v);
+        }
+    }
+
     pub fn open(
         path: impl AsRef<Path>,
         reference: Option<&Path>,
@@ -1843,6 +1893,7 @@ impl MtReader {
         let job_rx = Arc::new(Mutex::new(job_rx));
         let (res_tx, res_rx) = sync_channel::<(u64, Ergebnis)>(threads * 2);
         let mut handles = Vec::new();
+        let pool: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
         handles.push(std::thread::spawn(move || {
             let mut seq = 0u64;
             loop {
@@ -1870,15 +1921,28 @@ impl MtReader {
                 Some(r) => Box::new(Fasta::open(r)?),
                 None => Box::new(NoRef),
             };
+            // Puffer aus dem Rücklauf nehmen, sonst mit der Größe des letzten Containers
+            // anlegen: spart schrittweises Wachsen und frische Speicherseiten.
+            let (mut cap_bam, mut cap_extra) = (0usize, 0usize);
+            let pool = Arc::clone(&pool);
             handles.push(std::thread::spawn(move || loop {
                 let job = job_rx.lock().unwrap().recv();
                 let Ok((seq, job)) = job else { break };
                 let res = job.and_then(|(ch, body)| {
-                    let mut bam = Vec::new();
+                    let nimm = |cap: usize| {
+                        let mut v = pool.lock().unwrap().pop().unwrap_or_default();
+                        v.clear();
+                        v.reserve(cap + cap / 8);
+                        v
+                    };
+                    let mut bam = nimm(cap_bam);
                     decode_container(&ctx, &ch, &body, refs.as_mut(), &mut bam)?;
+                    cap_bam = bam.len();
                     let mut extra = Vec::new();
                     if let Some(f) = &post {
+                        extra = nimm(cap_extra);
                         f(&ctx.header, &bam, &mut extra);
+                        cap_extra = extra.len();
                     }
                     Ok((bam, extra))
                 });
@@ -1897,6 +1961,7 @@ impl MtReader {
             pos: 0,
             done: false,
             handles,
+            pool,
         })
     }
 
@@ -1934,8 +1999,10 @@ impl MtReader {
         while self.pos >= self.buf.len() {
             match self.next_batch()? {
                 None => return Ok(false),
-                Some((b, _)) => {
-                    self.buf = b;
+                Some((b, extra)) => {
+                    let alt = std::mem::replace(&mut self.buf, b);
+                    self.recycle(alt);
+                    self.recycle(extra);
                     self.pos = 0;
                 }
             }
