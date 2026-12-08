@@ -162,8 +162,40 @@ fn parse_f32(s: &[u8]) -> u32 {
     }
 }
 
-fn split(s: &[u8], c: u8) -> impl Iterator<Item = &[u8]> {
-    s.split(move |&x| x == c)
+/// Zerlegt an einem Trennzeichen (memchr; gleiche Teile wie `slice::split`).
+fn split(s: &[u8], c: u8) -> Teile<'_> {
+    Teile {
+        s,
+        c,
+        fertig: false,
+    }
+}
+
+pub(crate) struct Teile<'a> {
+    s: &'a [u8],
+    c: u8,
+    fertig: bool,
+}
+
+impl<'a> Iterator for Teile<'a> {
+    type Item = &'a [u8];
+    #[inline]
+    fn next(&mut self) -> Option<&'a [u8]> {
+        if self.fertig {
+            return None;
+        }
+        match memchr::memchr(self.c, self.s) {
+            Some(p) => {
+                let t = &self.s[..p];
+                self.s = &self.s[p + 1..];
+                Some(t)
+            }
+            None => {
+                self.fertig = true;
+                Some(self.s)
+            }
+        }
+    }
 }
 
 /// Kodiert eine VCF-Datenzeile (ohne Zeilenende) als BCF-Datensatz inklusive der beiden
