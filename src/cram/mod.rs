@@ -356,7 +356,7 @@ pub struct CompHdr {
     sm: [[u8; 4]; 5],
     tl: Vec<Vec<[u8; 3]>>,
     ds: Vec<Option<Codec>>,
-    tags: HashMap<i32, Codec>,
+    tags: HashMap<i32, Codec, TagHash>,
 }
 
 impl CompHdr {
@@ -370,7 +370,7 @@ impl CompHdr {
             sm: [*b"CGTN", *b"AGTN", *b"ACTN", *b"ACGN", *b"ACGT"],
             tl: Vec::new(),
             ds: vec![None; N_DS],
-            tags: HashMap::new(),
+            tags: HashMap::default(),
         };
         // Erhaltungskarte
         let size = itf8(d, &mut p)? as usize;
@@ -623,6 +623,42 @@ struct Bufs {
     tmp: Vec<u8>,
 }
 
+impl Bufs {
+    fn leeren(&mut self) {
+        self.names.clear();
+        self.seqs.clear();
+        self.quals.clear();
+        self.aux.clear();
+        self.cigar.clear();
+        self.tmp.clear();
+    }
+}
+
+/// Schlüssel der Tag-Tabelle sind drei Bytes als i32: ein Multiplizieren reicht als Hash
+/// (SipHash kostete ~2 % der CRAM-Zeit, ein Nachschlagen je Tag und Datensatz).
+#[derive(Default, Clone, Copy)]
+struct TagHasher(u64);
+
+impl std::hash::Hasher for TagHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, b: &[u8]) {
+        for &x in b {
+            self.0 = (self.0 ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_i32(&mut self, v: i32) {
+        self.0 = (v as u32 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type TagHash = std::hash::BuildHasherDefault<TagHasher>;
+
+thread_local! {
+    static BUFS: std::cell::RefCell<Bufs> = std::cell::RefCell::new(Bufs::default());
+}
+
 #[inline]
 fn push_uint(v: &mut Vec<u8>, mut x: u32) {
     let mut t = [0u8; 10];
@@ -813,7 +849,9 @@ fn decode_slice(
         }
     }
 
-    let mut bufs = Bufs::default();
+    // Puffer je Faden wiederverwenden (vorher je Slice neu und schrittweise vergrößert).
+    let mut bufs = BUFS.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    bufs.leeren();
     let mut recs: Vec<Rec> = Vec::with_capacity(nrec);
     let mut last_apos = sh.start;
     // Ganze Chromosomen für Slices mit mehreren Referenzen (ref_id -2).
@@ -978,6 +1016,7 @@ fn decode_slice(
     for (i, cr) in recs.iter().enumerate() {
         write_bam(ctx, &sh, &recs, i, cr, &bufs, out)?;
     }
+    BUFS.with(|b| *b.borrow_mut() = bufs);
     Ok(nrec)
 }
 
