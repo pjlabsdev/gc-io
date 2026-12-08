@@ -403,7 +403,7 @@ impl Inflater {
 }
 
 /// Reserve hinter der Schreibstelle, die der schnelle Weg braucht: längste Kopie (258) plus
-/// Überschreiben in 8-Byte-Schritten (mindestens 40 Bytes) plus zwei Literale.
+/// Überschreiben in 8-Byte-Schritten (mindestens 40 Bytes); bis zu drei Literale passen hinein.
 const RESERVE_OUT: usize = 258 + 40 + 2;
 /// Reserve im Eingang: zwei Nachfüllungen je Runde lesen je 8 Bytes.
 const RESERVE_IN: usize = 16;
@@ -429,34 +429,62 @@ fn schnell_wahl(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usiz
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("bmi2") {
         // SAFETY: BMI2 ist vorhanden.
-        return unsafe { schnell_bmi2(b, lit, dist, out, o) };
+        return unsafe {
+            if drei() {
+                schnell_bmi2::<true>(b, lit, dist, out, o)
+            } else {
+                schnell_bmi2::<false>(b, lit, dist, out, o)
+            }
+        };
     }
-    schnell_eigen(b, lit, dist, out, o)
+    if drei() {
+        schnell_eigen::<true>(b, lit, dist, out, o)
+    } else {
+        schnell_eigen::<false>(b, lit, dist, out, o)
+    }
+}
+
+/// Bis zu drei Literale je Nachfüllen (Vorgabe); `GCIO_INF3=0` = höchstens zwei.
+fn drei() -> bool {
+    static D: OnceLock<bool> = OnceLock::new();
+    *D.get_or_init(|| std::env::var("GCIO_INF3").map_or(true, |v| v != "0"))
 }
 
 /// Eigene, nicht eingebettete Fassung: in `inflate` eingebettet fehlen dem Compiler die
 /// Register (auf ARM lag der Ausgabezeiger je Literal auf dem Stapel).
 #[inline(never)]
-fn schnell_eigen(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usize) -> Schnell {
-    schnell(b, lit, dist, out, o)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "bmi2")]
-unsafe fn schnell_bmi2(
+fn schnell_eigen<const DREI: bool>(
     b: &mut Bits,
     lit: &[u32],
     dist: &[u32],
     out: &mut [u8],
     o: usize,
 ) -> Schnell {
-    schnell(b, lit, dist, out, o)
+    schnell::<DREI>(b, lit, dist, out, o)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "bmi2")]
+unsafe fn schnell_bmi2<const DREI: bool>(
+    b: &mut Bits,
+    lit: &[u32],
+    dist: &[u32],
+    out: &mut [u8],
+    o: usize,
+) -> Schnell {
+    schnell::<DREI>(b, lit, dist, out, o)
 }
 
 /// Schneller Weg ohne Grenzprüfungen im Inneren. Läuft, solange Eingang und Ausgabe die
 /// Reserven haben; `Ok(Err(o))` heißt: Reserve erreicht, mit dem sicheren Weg weiter.
 #[inline(always)]
-fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], mut o: usize) -> Schnell {
+fn schnell<const DREI: bool>(
+    b: &mut Bits,
+    lit: &[u32],
+    dist: &[u32],
+    out: &mut [u8],
+    mut o: usize,
+) -> Schnell {
     let olen = out.len();
     let src = b.d;
     if src.len() < RESERVE_IN || olen < RESERVE_OUT {
@@ -522,7 +550,17 @@ fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], mut o: usize
                     n -= l;
                     *op.add(o) = (e >> 16) as u8;
                     o += 1;
+                    // Drittes Literal nur aus der Haupttabelle (≤ 11 Bit): nach höchstens
+                    // 15 + 11 + 11 Bit bleiben ≥ 19 Bit, der Vorabeintrag bleibt gültig.
                     e = *lit.get_unchecked((buf & lm) as usize);
+                    if DREI && e & F_LIT != 0 {
+                        let l = e & 0xff;
+                        buf >>= l;
+                        n -= l;
+                        *op.add(o) = (e >> 16) as u8;
+                        o += 1;
+                        e = *lit.get_unchecked((buf & lm) as usize);
+                    }
                 }
                 continue;
             }
