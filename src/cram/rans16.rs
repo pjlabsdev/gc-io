@@ -163,11 +163,13 @@ fn o0(d: &[u8], out_sz: usize, n: usize) -> io::Result<Vec<u8>> {
     let mut r = init_states(d, &mut p, n)?;
     let mut st = St { d, p };
     let mut out = vec![0u8; out_sz];
-    for (i, o) in out.iter_mut().enumerate() {
-        let z = i % n;
-        let e = t[(r[z] & 4095) as usize];
-        *o = adv(&mut r[z], e, 12);
-        st.renorm(&mut r[z]);
+    // In Runden zu n Zuständen statt `i % n` je Symbol (Division).
+    for ch in out.chunks_mut(n) {
+        for (o, rz) in ch.iter_mut().zip(r.iter_mut()) {
+            let e = t[(*rz & 4095) as usize];
+            *o = adv(rz, e, 12);
+            st.renorm(rz);
+        }
     }
     Ok(out)
 }
@@ -195,7 +197,12 @@ fn o1(d: &[u8], out_sz: usize, n: usize) -> io::Result<Vec<u8>> {
     };
     let a = alphabet(tabd, &mut tp)?;
     let tot = 1u32 << shift;
-    let mut tabs: Vec<Tab> = vec![Vec::new(); 256];
+    // Alle Tabellen hintereinander in einem Feld; Zusammenhänge ohne Tabelle zeigen auf
+    // eine Nulltabelle am Anfang (wie vorher `leer`). Spart je Block bis zu 256 Vec-Anlagen
+    // und die Verzweigung je Symbol.
+    let tsz = 1usize << shift;
+    let mut flach: Vec<u64> = vec![0u64; tsz];
+    let mut start = [0u32; 256];
     for i in 0..256 {
         if !a[i] {
             continue;
@@ -227,10 +234,10 @@ fn o1(d: &[u8], out_sz: usize, n: usize) -> io::Result<Vec<u8>> {
             continue;
         }
         normalise_shift(&mut f, sum, tot);
-        tabs[i] = build(&f, shift)?;
+        start[i] = flach.len() as u32;
+        flach.extend_from_slice(&build(&f, shift)?);
     }
     p = tab_end.unwrap_or(tp);
-    let leer: Tab = vec![0u64; tot as usize];
     let mut r = init_states(d, &mut p, n)?;
     let mut st = St { d, p };
     let mut out = vec![0u8; out_sz];
@@ -239,12 +246,7 @@ fn o1(d: &[u8], out_sz: usize, n: usize) -> io::Result<Vec<u8>> {
     let mut last = vec![0usize; n];
     for k in 0..q {
         for z in 0..n {
-            let t = if tabs[last[z]].is_empty() {
-                &leer
-            } else {
-                &tabs[last[z]]
-            };
-            let e = t[(r[z] & mask) as usize];
+            let e = flach[start[last[z]] as usize + (r[z] & mask) as usize];
             let c = adv(&mut r[z], e, shift);
             out[z * q + k] = c;
             last[z] = c as usize;
@@ -253,12 +255,7 @@ fn o1(d: &[u8], out_sz: usize, n: usize) -> io::Result<Vec<u8>> {
     }
     let z = n - 1;
     for o in out[n * q..].iter_mut() {
-        let t = if tabs[last[z]].is_empty() {
-            &leer
-        } else {
-            &tabs[last[z]]
-        };
-        let e = t[(r[z] & mask) as usize];
+        let e = flach[start[last[z]] as usize + (r[z] & mask) as usize];
         let c = adv(&mut r[z], e, shift);
         *o = c;
         last[z] = c as usize;
