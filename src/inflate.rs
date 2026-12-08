@@ -431,6 +431,13 @@ fn schnell_wahl(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usiz
         // SAFETY: BMI2 ist vorhanden.
         return unsafe { schnell_bmi2(b, lit, dist, out, o) };
     }
+    schnell_eigen(b, lit, dist, out, o)
+}
+
+/// Eigene, nicht eingebettete Fassung: in `inflate` eingebettet fehlen dem Compiler die
+/// Register (auf ARM lag der Ausgabezeiger je Literal auf dem Stapel).
+#[inline(never)]
+fn schnell_eigen(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usize) -> Schnell {
     schnell(b, lit, dist, out, o)
 }
 
