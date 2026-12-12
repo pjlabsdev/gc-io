@@ -48,6 +48,11 @@ pub fn read_raw_block<R: Read>(r: &mut R, buf: &mut Vec<u8>) -> io::Result<bool>
         buf.clear();
         return Ok(false);
     }
+    // Kurze Eingaben, die nicht wie gzip beginnen (eine Zeile Text), sind kein BGZF (B001),
+    // nicht abgeschnitten (B002).
+    if got < 12 && buf[..got.min(3)] != [0x1f, 0x8b, 8][..got.min(3)] {
+        return Err(fehler(Code::B001, "no BGZF magic (gzip with FEXTRA expected)"));
+    }
     if got < 12 {
         return Err(fehler(Code::B002, "file ends inside a block header"));
     }

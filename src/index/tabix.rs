@@ -218,7 +218,9 @@ fn info_end(info: &[u8]) -> Option<i64> {
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
-    h.windows(n.len()).position(|w| w == n)
+    // memmem statt Fenster-Vergleich: HG002-INFO ist ~400 Byte lang, die Suche nach ";END="
+    // war die Hälfte der Indexzeit (tabix HG002 2,4 s, auch mit 4 Fäden).
+    memchr::memmem::find(h, n)
 }
 
 /// Tabix-Kopf (`meta` in TBI/CSI): Format, Spalten, Namen.
