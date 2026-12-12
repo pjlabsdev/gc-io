@@ -1,0 +1,7 @@
+program	version
+gc-io	gc-io 1.0.0
+bgzip	bgzip (htslib) 1.19
+tabix	tabix (htslib) 1.19
+bcftools	bcftools 1.19
+samtools	samtools 1.19.2
+machine	linux x86_64, 4 threads

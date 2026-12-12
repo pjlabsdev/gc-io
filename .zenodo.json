@@ -1,9 +1,10 @@
 {
-  "title": "gc-io",
-  "description": "Rust-Bibliothek für Genomdateien: BGZF, BAM, CRAM, VCF, Tabix und CSI, schneller als htslib.",
-  "version": "0.1.0",
+  "title": "gc-io: genome file formats in Rust with output byte-identical to htslib",
+  "description": "Genome file formats in Rust (BGZF, BAM, CRAM 3.0/3.1, VCF/BCF, Tabix, CSI, FASTA) with output byte-identical to htslib 1.19; replaces bgzip, tabix and parts of samtools and bcftools. New in 1.0.0: first release; run log genome.log.v1, MCP server, manual, validation program gc-io-validate and software report.",
+  "version": "1.0.0",
   "license": "MIT",
   "upload_type": "software",
+  "keywords": ["genomics", "htslib", "BGZF", "CRAM", "VCF", "BCF", "tabix", "Rust"],
   "creators": [
     {"name": "Jungwirth, Peter", "affiliation": "PJ Labs", "orcid": "0009-0001-3351-1179"}
   ]

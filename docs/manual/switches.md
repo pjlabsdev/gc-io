@@ -8,6 +8,7 @@ Every change that made gc-io faster has an environment variable that brings back
 | `GCIO_CRC` | 1 | CRC-32 with crc32fast instead of three chains on ARM |
 | `GCIO_DURCHREICHEN` | 1 | `norm` takes every line the full way (BCF encode and decode) instead of passing lines already in htslib form through |
 | `GCIO_FMT_G` | 1 | `%g` numbers with Rust formatting instead of exact integer rounding |
+| `GCIO_GT_FAST` | 1 | VCF to BCF: lines whose only FORMAT field is GT with one-digit alleles (phased or not, such as `1/1`) take the general way instead of the one-pass encoder |
 | `GCIO_MALLOC` | 1 | the program leaves the glibc thresholds for large blocks as they are (Linux) |
 
 Other variables:

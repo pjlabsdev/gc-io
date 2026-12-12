@@ -14,6 +14,10 @@ fn rs_files(dir: &Path, out: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         if p.is_dir() {
+            // gc-io-validate is a separate program; its variables (GCIO_RESULTS) are in validate.md
+            if p.file_name().is_some_and(|n| n == "gc-io-validate") {
+                continue;
+            }
             rs_files(&p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(std::fs::read_to_string(p).unwrap());
