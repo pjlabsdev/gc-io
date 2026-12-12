@@ -617,10 +617,25 @@ fn schnell(b: &mut Bits, lit: &[u32], dist: &[u32], out: &mut [u8], o: usize) ->
                     t = t.add(8);
                 }
             } else {
+                // Abstand 2..7 (z. B. "0|0\t" in Genotyp-Spalten, Abstand 4): erst in Schritten
+                // des Abstands Wörter schreiben, bis 8 Bytes ab `op` stimmen (jeder Schritt macht
+                // `dst` Bytes richtig). Dieses Wort wiederholt sich im Abstand `schritt` (größtes
+                // Vielfaches der Periode bis 8): danach nur noch Schreiben aus dem Register, ohne
+                // Lesen (Lesen knapp hinter dem Schreiben bremst über gescheiterte Weiterleitung).
+                // Vorher Byte für Byte: 1000G chr22 entpacken mit 1 Faden 3x langsamer als htslib.
+                let t0 = t;
+                while t < t0.add(8) {
+                    (t as *mut u64).write_unaligned((s as *const u64).read_unaligned());
+                    s = s.add(dst);
+                    t = t.add(dst);
+                }
+                let v = (t0 as *const u64).read_unaligned();
+                // 8 / dst * dst ohne Division (die kostete auf chr22 ~10 % der Zeit)
+                let schritt = [8usize, 8, 8, 6, 8, 5, 6, 7][dst];
+                t = t0;
                 while t < end {
-                    *t = *s;
-                    s = s.add(1);
-                    t = t.add(1);
+                    (t as *mut u64).write_unaligned(v);
+                    t = t.add(schritt);
                 }
             }
             op = end;
@@ -696,8 +711,16 @@ fn kopie(out: &mut [u8], o: usize, dst: usize, len: usize) {
             k += 1;
         }
     } else {
-        for k in 0..len {
-            out[o + k] = out[s + k];
+        // Abstand 2..7: Das erste Stück der Länge `dst` ist schon da; jedes kopierte Stück
+        // verdoppelt die nutzbare Periode (Vielfaches von `dst`). Vorher Byte für Byte, auf
+        // 1000G chr22 rund 12 % der Entpackzeit (Blockenden laufen hier, nicht im schnellen Weg).
+        let mut k = 0;
+        let mut p = dst;
+        while k < len {
+            let c = p.min(len - k);
+            out.copy_within(s..s + c, o + k);
+            k += c;
+            p += c;
         }
     }
 }
@@ -767,6 +790,16 @@ mod tests {
         v.push(t);
         // Wenig Symbole, kurze Wiederholungen
         v.push((0..60000).map(|i| b"ACGT"[(i * i / 7) % 4]).collect());
+        // Lange Treffer mit Abstand 2..7 (Genotyp-Spalten wie 1000G), dazwischen Störungen
+        let mut g = Vec::new();
+        for p in 2..8usize {
+            for rep in 0..40 {
+                for j in 0..(300 + rep * 13) {
+                    g.push(b"0|0\t1|1\t"[j % p] ^ if j % 997 == 996 { 1 } else { 0 });
+                }
+            }
+        }
+        v.push(g);
         v
     }
 

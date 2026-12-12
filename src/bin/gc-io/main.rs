@@ -1,14 +1,44 @@
-//! Kommandozeile von gc-io: bgzip, tabix, view, index.
+//! Command line of gc-io: bgzip, tabix, view, index, norm, faidx, plus mcp, update, diag, explain.
+
+mod mcp;
+mod runlog;
+mod update;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::process::ExitCode;
 
 use gc_io::bgzf;
+use serde_json::json;
+
+const TOOL: update::Tool = update::Tool {
+    name: "gc-io",
+    package: "gc-io",
+    repo: "pjlabsdev/gc-io",
+    no_update: "GCIO_NO_UPDATE",
+    lang: "GCIO_LANG",
+    version: env!("CARGO_PKG_VERSION"),
+};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "gc-io {}\n\nBefehle:\n  bgzip [-d] [-c] [-@ N] [-l STUFE] [DATEI]   BGZF packen/entpacken\n  tabix [-p vcf|bed|gff|sam] [-C] [-m MIN_SHIFT] [-@ N] DATEI     Index bauen\n  tabix [-h] [-H] DATEI REGION...                                 Bereiche lesen\n  view [-O v|z|b|u] [-o AUS] [-@ N] [-r REGION] [-h|-H] DATEI      VCF/BCF umwandeln (wie bcftools view)\n  index [-c|-t] [-@ N] DATEI                                      Index für VCF.gz (TBI/CSI), BCF (CSI) oder BAM (BAI/CSI)\n  norm -f REF.fa [-O v|z|b|u] [-o AUS] [-@ N] DATEI                Varianten links ausrichten (wie bcftools norm)\n  faidx REF.fa                                                    FAI-Index bauen\n",
+        "gc-io {}: genome file formats, byte-identical to htslib 1.19\n\n\
+Commands:\n\
+  bgzip [-d] [-c] [-@ N] [-l LEVEL] [FILE]                         compress / decompress BGZF (like bgzip)\n\
+  tabix [-p vcf|bed|gff|sam] [-C] [-m MIN_SHIFT] [-@ N] FILE        build a TBI/CSI index (like tabix)\n\
+  tabix [-h] [-H] FILE REGION...                                    read regions\n\
+  view [-O v|z|b|u] [-o OUT] [-@ N] [-r REGION] [-h|-H] [-T REF] FILE\n\
+                                                                    VCF/BCF convert (like bcftools view),\n\
+                                                                    BAM/CRAM to SAM text (like samtools view)\n\
+  index [-c|-t] [-@ N] FILE                                         index VCF.gz (TBI/CSI), BCF (CSI), BAM (BAI/CSI)\n\
+  norm [-f REF.fa] [-m-] [-O v|z|b|u] [-o OUT] [-@ N] FILE          left-align and split variants (like bcftools norm)\n\
+  faidx REF.fa                                                      build the FAI index (like samtools faidx)\n\
+  explain CODE                                                      what an error code means and what to do\n\
+  diag PREFIX                                                       diagnostic package of a run log\n\
+  update [--check]                                                  install the newest release\n\
+  mcp                                                               MCP server over stdio for agents\n\n\
+Options for every command: --log PREFIX (run log PREFIX.log.jsonl and PREFIX.log.txt; also GCIO_LOG=PREFIX).\n\
+Manual: https://github.com/pjlabsdev/gc-io/tree/main/docs/manual",
         gc_io::VERSION
     );
     ExitCode::from(2)
@@ -38,33 +68,126 @@ fn speicher_einstellen() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn speicher_einstellen() {}
 
+/// removes `--log PREFIX` from the arguments
+fn take_log(args: &mut Vec<String>) -> Option<String> {
+    let i = args.iter().position(|a| a == "--log")?;
+    if i + 1 >= args.len() {
+        return None;
+    }
+    let p = args.remove(i + 1);
+    args.remove(i);
+    Some(p)
+}
+
+/// arguments that name existing files (not the output after -o): the inputs of the header
+fn inputs_of(args: &[String]) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a == "-o" || a == "--output" {
+            skip = true;
+            continue;
+        }
+        if !a.starts_with('-') && std::path::Path::new(a).is_file() {
+            v.push(a.clone());
+        }
+    }
+    v
+}
+
 fn main() -> ExitCode {
     speicher_einstellen();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = args.first() else {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let log = take_log(&mut args).or_else(|| std::env::var("GCIO_LOG").ok().filter(|s| !s.is_empty()));
+    let Some(cmd) = args.first().cloned() else {
         return usage();
     };
-    let res = match cmd.as_str() {
-        "bgzip" => cmd_bgzip(&args[1..]),
-        "tabix" => cmd_tabix(&args[1..]),
-        "view" => cmd_view(&args[1..]),
-        "index" => cmd_index(&args[1..]),
-        "norm" => cmd_norm(&args[1..]),
-        "faidx" => cmd_faidx(&args[1..]),
+    let rest = &args[1..];
+    match cmd.as_str() {
         "-h" | "--help" | "help" => return usage(),
-        "--version" => {
+        "--version" | "version" => {
             println!("gc-io {}", gc_io::VERSION);
             return ExitCode::SUCCESS;
         }
+        "mcp" => {
+            mcp::run();
+            return ExitCode::SUCCESS;
+        }
+        "update" => {
+            update::run(&TOOL, rest);
+            return ExitCode::SUCCESS;
+        }
+        "explain" => return cmd_explain(rest),
+        "diag" => {
+            return match runlog::diag(rest) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("gc-io: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "bgzip" | "tabix" | "view" | "index" | "norm" | "faidx" => {}
         _ => return usage(),
+    }
+    update::on_start(&TOOL);
+    if let Some(p) = &log {
+        if let Err(e) = runlog::start(p) {
+            eprintln!("gc-io: --log {p}: {e}");
+            return ExitCode::FAILURE;
+        }
+        runlog::header(&cmd, &args, json!({"arguments": rest.iter().map(|a| a.rsplit(['/', '\\']).next().unwrap_or(a)).collect::<Vec<_>>()}), &inputs_of(rest));
+    }
+    let step = runlog::begin(&cmd);
+    let ins = inputs_of(rest);
+    runlog::heartbeat(&cmd, ins.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum());
+    let res = match cmd.as_str() {
+        "bgzip" => cmd_bgzip(rest),
+        "tabix" => cmd_tabix(rest),
+        "view" => cmd_view(rest),
+        "index" => cmd_index(rest),
+        "norm" => cmd_norm(rest),
+        _ => cmd_faidx(rest),
     };
     match res {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            step.end();
+            runlog::finish(true);
+            ExitCode::SUCCESS
+        }
         Err(e) => {
-            eprintln!("gc-io: {e}");
+            let mut m = e.to_string();
+            if e.kind() == io::ErrorKind::NotFound {
+                // name the file: the system message alone does not say which one
+                let missing: Vec<&str> = rest.iter().filter(|a| !a.starts_with('-') && a.contains('.') && !std::path::Path::new(a.as_str()).exists()).map(|a| a.as_str()).collect();
+                if !missing.is_empty() {
+                    m = format!("{m}: {}", missing.join(", "));
+                }
+            }
+            runlog::error(&m);
+            runlog::finish(false);
+            eprintln!("gc-io: {m}");
+            if let Some(c) = gc_io::fehler::Code::from_message(&m) {
+                eprintln!("  what to do: {} (gc-io explain {})", c.info().2, c.name());
+            }
             ExitCode::FAILURE
         }
     }
+}
+
+/// `gc-io explain CODE`
+fn cmd_explain(args: &[String]) -> ExitCode {
+    let Some(c) = args.first().and_then(|a| gc_io::fehler::Code::from_name(a)) else {
+        eprintln!("usage: gc-io explain CODE (e.g. GCIO-B002); codes: docs/manual/errors.md");
+        return ExitCode::from(2);
+    };
+    let (what, cause, fix) = c.info();
+    println!("{}: {what}\ncause: {cause}\nwhat to do: {fix}", c.name());
+    ExitCode::SUCCESS
 }
 
 fn cmd_bgzip(args: &[String]) -> io::Result<()> {
@@ -98,10 +221,11 @@ fn cmd_bgzip(args: &[String]) -> io::Result<()> {
         let o = if decompress {
             p.strip_suffix(".gz")
                 .map(str::to_string)
-                .ok_or_else(|| io::Error::other("Endung .gz fehlt"))?
+                .ok_or_else(|| io::Error::other("extension .gz missing"))?
         } else {
             format!("{p}.gz")
         };
+        runlog::output(&o);
         Box::new(File::create(o)?)
     } else {
         Box::new(io::stdout())
@@ -109,13 +233,16 @@ fn cmd_bgzip(args: &[String]) -> io::Result<()> {
     if decompress {
         // Entpackte Blöcke direkt schreiben (ohne Zwischenpuffer: eine Kopie weniger).
         fn alles<B: BufRead>(r: &mut B, out: &mut dyn Write) -> io::Result<()> {
+            let mut total = 0u64;
             loop {
                 let b = r.fill_buf()?;
                 if b.is_empty() {
+                    runlog::count("bytes_out", total);
                     return out.flush();
                 }
                 out.write_all(b)?;
                 let n = b.len();
+                total += n as u64;
                 r.consume(n);
             }
         }
@@ -132,11 +259,11 @@ fn cmd_bgzip(args: &[String]) -> io::Result<()> {
         let mut inp = BufReader::with_capacity(1 << 20, inp);
         if threads > 1 {
             let mut w = bgzf::MtWriter::new(out, threads, level);
-            io::copy(&mut inp, &mut w)?;
+            runlog::count("bytes_in", io::copy(&mut inp, &mut w)?);
             w.finish()?.flush()?;
         } else {
             let mut w = bgzf::Writer::with_level(out, level);
-            io::copy(&mut inp, &mut w)?;
+            runlog::count("bytes_in", io::copy(&mut inp, &mut w)?);
             w.finish()?.flush()?;
         }
     }
@@ -158,7 +285,7 @@ fn cmd_tabix(args: &[String]) -> io::Result<()> {
             "-p" | "--preset" => {
                 i += 1;
                 conf = Some(
-                    Conf::preset(&args[i]).ok_or_else(|| io::Error::other("unbekannte Vorgabe"))?,
+                    Conf::preset(&args[i]).ok_or_else(|| io::Error::other("unknown preset"))?,
                 );
             }
             "-C" | "--csi" => csi = true,
@@ -178,11 +305,22 @@ fn cmd_tabix(args: &[String]) -> io::Result<()> {
         }
         i += 1;
     }
-    let file = pos.first().ok_or_else(|| io::Error::other("Datei fehlt"))?;
+    let file = pos.first().ok_or_else(|| io::Error::other("file missing"))?;
     let path = std::path::Path::new(file);
     if pos.len() == 1 && !print_header && !only_header {
-        let conf = conf.or_else(|| Conf::from_path(file)).unwrap_or(Conf::GFF);
+        let given = conf.is_some();
+        let from_name = Conf::from_path(file);
+        let conf = conf.or(from_name).unwrap_or(Conf::GFF);
+        if !given {
+            let (what, why) = if from_name.is_some() {
+                ("preset from the file name", "no -p given; the extension names the format")
+            } else {
+                ("preset gff", "no -p given and the extension names no format (tabix does the same)")
+            };
+            runlog::decision("tabix", "preset", what, why, json!({"file": file.rsplit(['/', '\\']).next()}));
+        }
         tabix::index_file(path, &conf, if csi { min_shift } else { 0 }, threads)?;
+        runlog::output(&format!("{file}.{}", if csi { "csi" } else { "tbi" }));
         return Ok(());
     }
     let mut t = tabix::Tabix::open(path)?;
@@ -194,10 +332,13 @@ fn cmd_tabix(args: &[String]) -> io::Result<()> {
     if !only_header {
         for reg in &pos[1..] {
             let (name, beg, end) = tabix::parse_region(reg)?;
+            let mut n = 0u64;
             t.query(&name, beg, end, |l| {
+                n += 1;
                 out.write_all(l)?;
                 out.write_all(b"\n")
             })?;
+            runlog::count(&format!("lines {reg}"), n);
         }
     }
     out.flush()
@@ -256,12 +397,24 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
         }
         i += 1;
     }
-    let input = input.ok_or_else(|| io::Error::other("Eingabe fehlt"))?;
+    let input = input.ok_or_else(|| io::Error::other("input missing"))?;
     let sink: Box<dyn Write + Send> = match &out_path {
-        Some(p) if p != "-" => Box::new(BufWriter::with_capacity(1 << 20, File::create(p)?)),
+        Some(p) if p != "-" => {
+            runlog::output(p);
+            Box::new(BufWriter::with_capacity(1 << 20, File::create(p)?))
+        }
         _ => Box::new(BufWriter::with_capacity(1 << 20, io::stdout())),
     };
     let rd_threads = threads.max(1);
+    if input.ends_with(".bam") || input.ends_with(".cram") {
+        runlog::decision(
+            "view",
+            "format",
+            "SAM text",
+            "the file name ends in .bam or .cram; reads are written as SAM like samtools view",
+            json!({"threads": rd_threads, "regions": regions.len()}),
+        );
+    }
     if input.ends_with(".bam") {
         return view_bam(&input, sink, rd_threads, &regions, header_only, no_header);
     }
@@ -346,6 +499,16 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
         return w.finish();
     }
     let same_bcf = r.kind == gc_io::vcf::Kind::Bcf && matches!(fmt, OutFmt::B | OutFmt::U);
+    let way = if same_bcf {
+        ("BCF records copied", "input and output are BCF")
+    } else if r.kind == gc_io::vcf::Kind::Bcf && threads > 1 {
+        ("BCF to VCF on threads", "BCF input, text output and more than one thread")
+    } else if r.kind == gc_io::vcf::Kind::Vcf && matches!(fmt, OutFmt::B | OutFmt::U) && threads > 1 {
+        ("VCF to BCF on threads", "text input, BCF output and more than one thread")
+    } else {
+        ("line by line", "one thread or the same text format in and out")
+    };
+    runlog::decision("view", "way", way.0, way.1, json!({"threads": threads, "input": format!("{:?}", r.kind)}));
     if same_bcf {
         let mut rec = Vec::new();
         while r.read_bcf(&mut rec)? {
@@ -388,20 +551,33 @@ fn cmd_index(args: &[String]) -> io::Result<()> {
         }
         i += 1;
     }
-    let input = input.ok_or_else(|| io::Error::other("Eingabe fehlt"))?;
+    let input = input.ok_or_else(|| io::Error::other("input missing"))?;
     let path = std::path::Path::new(&input);
+    let kind = if input.ends_with(".bam") {
+        if csi_flag { ("CSI", "BAM with -c") } else { ("BAI", "BAM without -c, as samtools index") }
+    } else if input.ends_with(".bcf") {
+        ("CSI", "BCF is always indexed with CSI, as bcftools index")
+    } else if tbi {
+        ("TBI", "VCF.gz with -t")
+    } else {
+        ("CSI", "VCF.gz without -t, as bcftools index")
+    };
+    runlog::decision("index", "format", kind.0, kind.1, json!({"threads": threads}));
     if input.ends_with(".bam") {
         let idx = gc_io::bam::build_index(path, if csi_flag { 14 } else { 0 }, threads)?;
         let out = format!("{input}.{}", if csi_flag { "csi" } else { "bai" });
         let tmp = format!("{out}.tmp");
         idx.write(BufWriter::new(File::create(&tmp)?))?;
-        std::fs::rename(tmp, out)?;
+        std::fs::rename(tmp, &out)?;
+        runlog::output(&out);
     } else if input.ends_with(".bcf") {
         let idx = gc_io::vcf::index_bcf(path, threads)?;
         let out = format!("{input}.csi");
-        idx.write(BufWriter::new(File::create(out)?))?;
+        idx.write(BufWriter::new(File::create(&out)?))?;
+        runlog::output(&out);
     } else {
         tabix::index_file(path, &Conf::VCF, if tbi { 0 } else { 14 }, threads)?;
+        runlog::output(&format!("{input}.{}", if tbi { "tbi" } else { "csi" }));
     }
     Ok(())
 }
@@ -538,7 +714,7 @@ fn sam_parallel(
         drop(job_tx);
         let w = schreiber
             .join()
-            .map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+            .map_err(|_| io::Error::other("writer thread crashed"))?;
         if let Some(e) = fehler {
             return Err(e);
         }
@@ -589,9 +765,12 @@ fn view_cram(
 fn cmd_faidx(args: &[String]) -> io::Result<()> {
     let p = args
         .first()
-        .ok_or_else(|| io::Error::other("FASTA fehlt"))?;
+        .ok_or_else(|| io::Error::other("FASTA missing"))?;
     let e = gc_io::fasta::build_fai(File::open(p)?)?;
-    std::fs::write(format!("{p}.fai"), gc_io::fasta::fai_text(&e))
+    runlog::count("sequences", e.len() as u64);
+    std::fs::write(format!("{p}.fai"), gc_io::fasta::fai_text(&e))?;
+    runlog::output(&format!("{p}.fai"));
+    Ok(())
 }
 
 fn cmd_norm(args: &[String]) -> io::Result<()> {
@@ -612,10 +791,10 @@ fn cmd_norm(args: &[String]) -> io::Result<()> {
                     Some("-") | Some("-any") | Some("-both") => split = true,
                     Some(x) => {
                         return Err(io::Error::other(format!(
-                            "-m {x} wird noch nicht unterstützt (nur -m- zum Aufteilen)"
+                            "-m {x} is not supported yet (only -m- to split)"
                         )))
                     }
-                    None => return Err(io::Error::other("-m braucht einen Wert")),
+                    None => return Err(io::Error::other("-m needs a value")),
                 }
             }
             "-f" | "--fasta-ref" => {
@@ -653,14 +832,17 @@ fn cmd_norm(args: &[String]) -> io::Result<()> {
         i += 1;
     }
     if fasta.is_none() && !split {
-        return Err(io::Error::other("-f REF.fa oder -m- angeben"));
+        return Err(io::Error::other("give -f REF.fa or -m-"));
     }
     if let Some(f) = &fasta {
         gc_io::fasta::Fasta::open(f)?;
     }
-    let input = input.ok_or_else(|| io::Error::other("Eingabe fehlt"))?;
+    let input = input.ok_or_else(|| io::Error::other("input missing"))?;
     let sink: Box<dyn Write + Send> = match &out_path {
-        Some(p) if p != "-" => Box::new(BufWriter::with_capacity(1 << 20, File::create(p)?)),
+        Some(p) if p != "-" => {
+            runlog::output(p);
+            Box::new(BufWriter::with_capacity(1 << 20, File::create(p)?))
+        }
         _ => Box::new(BufWriter::with_capacity(1 << 20, io::stdout())),
     };
     let mut r = Reader::open(&input, threads.max(1))?;
@@ -679,6 +861,11 @@ fn cmd_norm(args: &[String]) -> io::Result<()> {
         threads,
     )?;
     w.finish()?;
+    runlog::count("lines", st.total);
+    runlog::count("split", st.split);
+    runlog::count("realigned", st.realigned);
+    runlog::count("skipped", st.skipped);
+    runlog::note("norm", &format!("Lines total/split/joined/realigned/skipped: {}/{}/0/{}/{}", st.total, st.split, st.realigned, st.skipped));
     eprintln!(
         "Lines   total/split/joined/realigned/skipped:\t{}/{}/0/{}/{}",
         st.total, st.split, st.realigned, st.skipped

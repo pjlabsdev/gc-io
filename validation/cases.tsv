@@ -1,0 +1,22 @@
+# Cases of gc-io-validate bench. Columns: id, threads, input linked as {I}, gc-io arguments,
+# original command, compare. {D} data folder, {T} threads. Data: validation/README.md.
+# tabix 1.19 has no threads option: it always runs on one thread. Uncompressed BCF (-O u) is still
+# BGZF-framed with blocks of level 0 whose size differs between libraries: compared decompressed.
+bgzip_d_hg002	1,4	-	bgzip -d -c -@ {T} {D}/hg002.vcf.gz	bgzip -d -c -@ {T} {D}/hg002.vcf.gz	stdout
+bgzip_c_hg002	1,4	-	bgzip -c -@ {T} {D}/hg002.vcf	bgzip -c -@ {T} {D}/hg002.vcf	stdout-bgzf
+tabix_hg002	1,4	{D}/hg002.vcf.gz	tabix -p vcf -@ {T} {I}	tabix -p vcf {I}	filez:.tbi
+tabix_csi_kg22	1,4	{D}/kg22.vcf.gz	tabix -p vcf -C -@ {T} {I}	tabix -p vcf -C {I}	filez:.csi
+vcf2bcf_hg002	1,4	-	view -O u -@ {T} {D}/hg002.vcf.gz	bcftools view --no-version -O u --threads {T} {D}/hg002.vcf.gz	stdout-bgzf
+vcf2bcf_kg22	1,4	-	view -O u -@ {T} {D}/kg22.vcf.gz	bcftools view --no-version -O u --threads {T} {D}/kg22.vcf.gz	stdout-bgzf
+bcf2vcf_hg002	1,4	-	view -@ {T} {D}/hg002.bcf	bcftools view --no-version --threads {T} {D}/hg002.bcf	stdout
+bcf2vcf_kg22	1,4	-	view -@ {T} {D}/kg22.bcf	bcftools view --no-version --threads {T} {D}/kg22.bcf	stdout
+index_bcf_hg002	1,4	{D}/hg002.bcf	index -@ {T} {I}	bcftools index --threads {T} {I}	filez:.csi
+norm_split_hg002	1,4	-	norm -m- -@ {T} {D}/hg002.vcf.gz	bcftools norm --no-version -m- --threads {T} {D}/hg002.vcf.gz	stdout
+norm_ref_hg002	1,4	-	norm -f {D}/GRCh38.fa -m- -@ {T} {D}/hg002.vcf.gz	bcftools norm --no-version -f {D}/GRCh38.fa -m- --threads {T} {D}/hg002.vcf.gz	stdout
+norm_split_kg22	1,4	-	norm -m- -@ {T} {D}/kg22.vcf.gz	bcftools norm --no-version -m- --threads {T} {D}/kg22.vcf.gz	stdout
+bam2sam	1,4	-	view -@ {T} {D}/hg00096_chr20.bam	samtools view --no-PG -h -@ {T} {D}/hg00096_chr20.bam	stdout
+bam_index	1,4	{D}/hg00096_chr20.bam	index -@ {T} {I}	samtools index -@ {T} {I}	file:.bai
+cram30	1,4	-	view -@ {T} -T {D}/GRCh38.fa {D}/na12878_chr20_30.cram	samtools view --no-PG -h -@ {T} -T {D}/GRCh38.fa {D}/na12878_chr20_30.cram	stdout
+cram31	1,4	-	view -@ {T} -T {D}/GRCh38.fa {D}/na12878_chr20_31.cram	samtools view --no-PG -h -@ {T} -T {D}/GRCh38.fa {D}/na12878_chr20_31.cram	stdout
+cram31_archive	1,4	-	view -@ {T} -T {D}/GRCh38.fa {D}/na12878_chr20_31a.cram	samtools view --no-PG -h -@ {T} -T {D}/GRCh38.fa {D}/na12878_chr20_31a.cram	stdout
+faidx_grch38	-	{D}/GRCh38.fa	faidx {I}	samtools faidx {I}	file:.fai

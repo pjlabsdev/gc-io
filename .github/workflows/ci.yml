@@ -16,3 +16,5 @@ jobs:
           components: clippy
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --release
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --features paper --bin gc-io-validate -- -D warnings

@@ -401,15 +401,15 @@ fn ulen_von(d: &[u8]) -> usize {
 
 pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
     if d.len() < 9 {
-        return Err(kaputt("Kopf zu kurz"));
+        return Err(kaputt("header too short"));
     }
     let ulen = u32::from_le_bytes(d[0..4].try_into().unwrap()) as usize;
     if ulen >= i32::MAX as usize - 1024 {
-        return Err(kaputt("Länge ungültig"));
+        return Err(kaputt("length invalid"));
     }
     let nreads = u32::from_le_bytes(d[4..8].try_into().unwrap()) as i32;
     if nreads <= 0 || nreads > 10_000_000 {
-        return Err(kaputt("Anzahl Namen ungültig"));
+        return Err(kaputt("number of names invalid"));
     }
     let nreads = nreads as usize;
     let use_arith = d[8] != 0;
@@ -434,7 +434,7 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
         if ttype & 128 != 0 {
             tnum += 1;
             if tnum as usize >= MAX_TOKENS {
-                return Err(kaputt("zu viele Token"));
+                return Err(kaputt("too many tokens"));
             }
             c.max_tok = tnum as usize + 1;
             for k in 0..16 {
@@ -448,31 +448,31 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
             };
         }
         if tnum < 0 {
-            return Err(kaputt("Strom vor erstem Token"));
+            return Err(kaputt("stream before first token"));
         }
         let i = ((tnum as usize) << 4) | (ttype & 15) as usize;
         if ttype & 64 != 0 {
             if o + 2 > d.len() {
-                return Err(kaputt("Kopie abgeschnitten"));
+                return Err(kaputt("copy truncated"));
             }
             let j = ((d[o] as usize) << 4) + d[o + 1] as usize;
             o += 2;
             if j >= i {
-                return Err(kaputt("Kopie nach vorn"));
+                return Err(kaputt("forward copy"));
             }
             let Some(b) = c.desc[j].buf.clone() else {
-                return Err(kaputt("Kopie eines fehlenden Stroms"));
+                return Err(kaputt("copy of a missing stream"));
             };
             c.desc[i] = Desc { buf: Some(b), l: 0 };
             continue;
         }
         let ul = ulen_von(&d[o..]);
         if ul >= i32::MAX as usize {
-            return Err(kaputt("Stromlänge ungültig"));
+            return Err(kaputt("stream length invalid"));
         }
         let (n, v) = strom(use_arith, &d[o..], ul)?;
         if v.len() != ul {
-            return Err(kaputt("Stromlänge passt nicht"));
+            return Err(kaputt("stream length does not fit"));
         }
         c.desc[i] = Desc { buf: Some(v), l: 0 };
         o += n;
@@ -482,7 +482,7 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
     loop {
         let r = decode_name(&mut c, &mut out, rest);
         if r < 0 {
-            return Err(kaputt("Name nicht dekodierbar"));
+            return Err(kaputt("name cannot be decoded"));
         }
         if r == 0 {
             break;

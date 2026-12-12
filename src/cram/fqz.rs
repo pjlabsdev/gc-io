@@ -39,7 +39,7 @@ fn read_array(inp: &[u8], array: &mut [u32]) -> io::Result<usize> {
         z += run as usize;
         if run as i32 == last {
             if i + 1 >= inp.len() {
-                return Err(kaputt("Tabelle abgeschnitten"));
+                return Err(kaputt("table truncated"));
             }
             i += 1;
             let mut copy = inp[i] as usize;
@@ -51,7 +51,7 @@ fn read_array(inp: &[u8], array: &mut [u32]) -> io::Result<usize> {
             }
         }
         if j >= 1024 {
-            return Err(kaputt("Tabelle zu lang"));
+            return Err(kaputt("table too long"));
         }
         last = run as i32;
         i += 1;
@@ -62,7 +62,7 @@ fn read_array(inp: &[u8], array: &mut [u32]) -> io::Result<usize> {
     while j < size {
         let mut run_len = 0usize;
         if z >= r_max {
-            return Err(kaputt("Tabelle unvollständig"));
+            return Err(kaputt("table incomplete"));
         }
         let mut part;
         loop {
@@ -74,7 +74,7 @@ fn read_array(inp: &[u8], array: &mut [u32]) -> io::Result<usize> {
             }
         }
         if part == 255 {
-            return Err(kaputt("Tabelle unvollständig"));
+            return Err(kaputt("table incomplete"));
         }
         while run_len > 0 && j < size {
             run_len -= 1;
@@ -104,7 +104,7 @@ struct Param {
 
 fn read_param(inp: &[u8]) -> io::Result<(Param, usize)> {
     if inp.len() < 7 {
-        return Err(kaputt("Parameter zu kurz"));
+        return Err(kaputt("parameters too short"));
     }
     let mut k = 0;
     let context = inp[0] as u16 | (inp[1] as u16) << 8;
@@ -140,7 +140,7 @@ fn read_param(inp: &[u8]) -> io::Result<(Param, usize)> {
     if pflags & PFLAG_HAVE_QMAP != 0 {
         p.qmap = [i32::MAX as u32; 256];
         if k + max_sym as usize > inp.len() {
-            return Err(kaputt("qmap abgeschnitten"));
+            return Err(kaputt("qmap truncated"));
         }
         for (q, &b) in p.qmap.iter_mut().zip(&inp[k..k + max_sym as usize]) {
             *q = b as u32;
@@ -222,11 +222,11 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
     // Globale Parameter
     let g = d.get(k..).unwrap_or(&[]);
     if g.len() < 10 {
-        return Err(kaputt("Kopf zu kurz"));
+        return Err(kaputt("header too short"));
     }
     let mut gi = 0;
     if g[gi] != FQZ_VERS {
-        return Err(kaputt("unbekannte Version"));
+        return Err(kaputt("unknown version"));
     }
     gi += 1;
     let gflags = g[gi];
@@ -238,7 +238,7 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
         1
     };
     if nparam == 0 {
-        return Err(kaputt("keine Parameter"));
+        return Err(kaputt("no parameters"));
     }
     let mut max_sel = if nparam > 1 { nparam } else { 0 };
     let mut stab = [0u32; 256];
@@ -256,7 +256,7 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
     for _ in 0..nparam {
         let (p, n) = read_param(g.get(gi..).unwrap_or(&[]))?;
         if p.do_sel && max_sel == 0 {
-            return Err(kaputt("Selektor ohne Auswahl"));
+            return Err(kaputt("selector without choice"));
         }
         gi += n;
         max_sym = max_sym.max(p.max_sym);
@@ -309,7 +309,7 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
             } else {
                 s as usize
             };
-            let sp = ps.get(x).ok_or_else(|| kaputt("Selektor außerhalb"))?;
+            let sp = ps.get(x).ok_or_else(|| kaputt("selector out of range"))?;
             let mut l = last_len;
             if !sp.fixed_len || first_len {
                 l = lenm[0].decode(&mut rc)? as usize;
@@ -320,7 +320,7 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
                 last_len = l;
             }
             if l > len - i || l == 0 {
-                return Err(kaputt("Leselänge ungültig"));
+                return Err(kaputt("read length invalid"));
             }
             if gflags & GFLAG_DO_REV != 0 {
                 rev = revm.decode(&mut rc)? != 0;
@@ -329,7 +329,7 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
             }
             if sp.do_dedup && dupm.decode(&mut rc)? != 0 {
                 if l > i {
-                    return Err(kaputt("Kopie vor Anfang"));
+                    return Err(kaputt("copy before start"));
                 }
                 out.copy_within(i - l..i, i);
                 i += l;
@@ -372,7 +372,7 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
             }
             if *r {
                 if i + l > len {
-                    return Err(kaputt("Umkehrlänge ungültig"));
+                    return Err(kaputt("reverse length invalid"));
                 }
                 out[i..i + l].reverse();
             }

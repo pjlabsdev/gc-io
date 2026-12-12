@@ -62,7 +62,7 @@ impl<'a> Rc<'a> {
         self.range = self.range.wrapping_mul(f);
         while self.range < TOP {
             let Some(&b) = self.d.get(self.p) else {
-                return Err(kaputt("Daten zu kurz"));
+                return Err(kaputt("data too short"));
             };
             self.p += 1;
             self.code = (self.code << 8).wrapping_add(b as u32);
@@ -214,21 +214,21 @@ fn rle(d: &[u8], out_sz: usize, order1: bool) -> io::Result<Vec<u8>> {
 
 /// Wie arith_uncompress_to; `known` ist die vorgegebene Ausgabelänge (Puffergröße).
 pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
-    let first = *d.first().ok_or_else(|| kaputt("leer"))?;
+    let first = *d.first().ok_or_else(|| kaputt("empty"))?;
     if first & STRIPE != 0 {
         let mut p = 1usize;
         let ulen = var_u32(d, &mut p) as usize;
         if p >= d.len() {
-            return Err(kaputt("STRIPE-Kopf zu kurz"));
+            return Err(kaputt("STRIPE header too short"));
         }
         let n = d[p] as usize;
         p += 1;
         if n == 0 {
-            return Err(kaputt("STRIPE ohne Ströme"));
+            return Err(kaputt("STRIPE without streams"));
         }
         match known {
-            None if ulen >= i32::MAX as usize => return Err(kaputt("Ausgabe zu groß")),
-            Some(k) if k != ulen => return Err(kaputt("STRIPE-Länge passt nicht")),
+            None if ulen >= i32::MAX as usize => return Err(kaputt("output too large")),
+            Some(k) if k != ulen => return Err(kaputt("STRIPE length does not fit")),
             _ => {}
         }
         let mut clen = Vec::with_capacity(n);
@@ -237,12 +237,12 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
             let c = var_u32(d, &mut p) as usize;
             tot += c;
             if p > d.len() || c > d.len() || c < 1 {
-                return Err(kaputt("STRIPE-Länge ungültig"));
+                return Err(kaputt("STRIPE length invalid"));
             }
             clen.push(c);
         }
         if p + tot > d.len() {
-            return Err(kaputt("STRIPE-Ströme abgeschnitten"));
+            return Err(kaputt("STRIPE streams truncated"));
         }
         let end = p + tot;
         let mut parts = Vec::with_capacity(n);
@@ -250,7 +250,7 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
             let ul = ulen / n + usize::from(ulen % n > i);
             let v = uncompress(&d[p..end], Some(ul))?;
             if v.len() != ul {
-                return Err(kaputt("STRIPE-Länge passt nicht"));
+                return Err(kaputt("STRIPE length does not fit"));
             }
             parts.push(v);
             p += c;
@@ -264,16 +264,16 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
     let order = first & 3;
     let mut p = 1usize;
     let osz = if first & NOSZ != 0 {
-        known.ok_or_else(|| kaputt("Länge fehlt"))?
+        known.ok_or_else(|| kaputt("length missing"))?
     } else {
         var_u32(d, &mut p) as usize
     };
     if osz >= i32::MAX as usize {
-        return Err(kaputt("Ausgabe zu groß"));
+        return Err(kaputt("output too large"));
     }
     if let Some(k) = known {
         if k < osz {
-            return Err(kaputt("Ausgabe größer als Puffer"));
+            return Err(kaputt("output larger than buffer"));
         }
     }
     let mut tmp1_size = osz;
@@ -282,7 +282,7 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
         (map, nsym) = pack_meta(d, &mut p)?;
         let s = var_u32(d, &mut p) as usize;
         if s > tmp1_size {
-            return Err(kaputt("PACK-Länge zu groß"));
+            return Err(kaputt("PACK length too large"));
         }
         tmp1_size = s;
     }
@@ -291,15 +291,15 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
         Vec::new()
     } else if first & CAT != 0 {
         if tmp1_size > rest.len() || tmp1_size > osz {
-            return Err(kaputt("CAT zu kurz"));
+            return Err(kaputt("CAT too short"));
         }
         rest[..tmp1_size].to_vec()
     } else if first & EXT != 0 {
         let mut v = Vec::new();
         let mut r = bzip2_rs::DecoderReader::new(rest);
-        io::Read::read_to_end(&mut r, &mut v).map_err(|_| kaputt("bzip2 kaputt"))?;
+        io::Read::read_to_end(&mut r, &mut v).map_err(|_| kaputt("bzip2 damaged"))?;
         if v.len() > tmp1_size {
-            return Err(kaputt("bzip2 zu lang"));
+            return Err(kaputt("bzip2 too long"));
         }
         v
     } else if first & RLE != 0 {

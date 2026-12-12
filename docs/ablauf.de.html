@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gc-io Ablauf</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* PJ Labs: IBM Plex Mono 400/500, gold as the only accent, light and dark. The schema is data
+   (boxes, arrows from box to box) in #schema-data, the same as in ablauf.de.html; the script draws
+   it with the English labels, and tests/ablauf.rs and tests/ablauf_de.rs check it. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e0e0e);--ink:light-dark(#141414,#ececec);--mut:light-dark(#5f5f5f,#a3a3a3);--line:light-dark(#d6d6d6,#333);--box:light-dark(#f6f6f4,#171717);--acc:light-dark(#a88600,#d7af00);--acc-t:light-dark(#7A5A16,#D4AE5C);--accbg:light-dark(#fbf4d9,#2a2408)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "IBM Plex Mono",ui-monospace,Menlo,monospace;font-weight:400}
+b,strong,h1,h2,h3,th{font-weight:500}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px);max-width:1320px;margin:0 auto}
+h1{font-size:clamp(26px,3.4vw,40px);line-height:1.1;margin:0 0 10px}
+h2{font-size:21px;line-height:1.25;margin:44px 0 12px}
+p{max-width:84ch;margin:0 0 12px}
+.lead{color:var(--mut)}
+.wide{overflow-x:auto;border:1px solid var(--line);border-radius:6px}
+.wide svg{min-width:900px;display:block;width:100%;height:auto}
+figcaption{color:var(--mut);font-size:13px;margin-top:10px;max-width:96ch}
+table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{color:var(--mut)}td.n{text-align:right;white-space:nowrap}
+code{font-family:inherit;background:var(--box);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.note{border-left:3px solid var(--acc);background:var(--accbg);padding:10px 14px;margin:18px 0;max-width:96ch}
+nav{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:18px}nav a{color:var(--acc-t);text-decoration:none}
+svg text{font-family:"IBM Plex Mono",ui-monospace,monospace;fill:currentColor}
+td:first-child code{white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="band">
+<h1>gc-io: Genomdateien lesen und schreiben, byte-gleich zu htslib</h1>
+<p class="lead">Was das Programm tut, Schritt für Schritt. Jeder Befehl liest eine Datei, verarbeitet sie auf N Fäden und schreibt das Ergebnis so, wie es htslib 1.19 (bgzip, tabix, bcftools, samtools) schreiben würde. Alles läuft in einem Rust-Programm ohne weitere Werkzeuge.</p>
+<nav><a href="#schema">Gesamtschema</a><a href="#befehle">Befehle</a><a href="#lesen">Lesen</a><a href="#schreiben">Schreiben</a><a href="#gleich">Gleiche Ausgabe</a><a href="#tempo">Tempo</a><a href="#protokoll">Protokoll</a><a href="ablauf.html" hreflang="en" lang="en">English</a></nav>
+
+<figure id="schema">
+<div class="wide"><svg id="svg" viewBox="0 0 1260 680" role="img" aria-label="Ablauf von gc-io: Eingaben VCF, BCF, BAM, CRAM und FASTA, BGZF lesen, Datensätze lesen, Befehle view, norm, index und tabix, Ausgaben; jeder Schritt schreibt ins Protokoll"></svg></div>
+<figcaption>Abbildung 1. Oben das Protokoll, in das jeder Schritt schreibt, darunter der Weg einer Datei durch einen Befehl, von links nach rechts. Gold: die beiden Rechenkerne (BGZF lesen, CRAM-Decoder). Gestrichelt: Ausgaben. VCF.gz, BCF und BAM laufen durch denselben BGZF-Leser; CRAM hat eigene Codecs und braucht die Referenz.</figcaption>
+</figure>
+
+<script type="application/json" id="schema-data">
+{
+ "lanes": [
+  {"y": 22, "label": "PROTOKOLL", "label_en": "RUN LOG"},
+  {"y": 124, "label": "JE BEFEHL", "label_en": "PER COMMAND"}
+ ],
+ "boxes": [
+  {"id": "log", "x": 210, "y": 44, "w": 1030, "h": 60, "kind": "out", "title": "PREFIX.log.jsonl und .log.txt (--log)", "lines": ["Kopf, Schritt mit Zählungen, Entscheidungen mit Grund, Fehlercodes"], "title_en": "PREFIX.log.jsonl and .log.txt (--log)", "lines_en": ["header, step with counts, decisions with reason, error codes"]},
+  {"id": "in_vcf", "x": 20, "y": 144, "w": 160, "h": 64, "kind": "in", "title": "VCF, VCF.gz", "lines": ["Text, BGZF"], "title_en": "VCF, VCF.gz", "lines_en": ["text, BGZF"]},
+  {"id": "in_bcf", "x": 20, "y": 224, "w": 160, "h": 64, "kind": "in", "title": "BCF", "lines": ["BGZF"], "title_en": "BCF", "lines_en": ["BGZF"]},
+  {"id": "in_bam", "x": 20, "y": 304, "w": 160, "h": 64, "kind": "in", "title": "BAM", "lines": ["BGZF"], "title_en": "BAM", "lines_en": ["BGZF"]},
+  {"id": "in_cram", "x": 20, "y": 420, "w": 160, "h": 70, "kind": "in", "title": "CRAM", "lines": ["3.0 und 3.1"], "title_en": "CRAM", "lines_en": ["3.0 and 3.1"]},
+  {"id": "in_fa", "x": 20, "y": 510, "w": 160, "h": 70, "kind": "in", "title": "FASTA", "lines": ["Referenz"], "title_en": "FASTA", "lines_en": ["reference"]},
+  {"id": "bgzf", "x": 210, "y": 144, "w": 230, "h": 256, "kind": "core", "title": "BGZF lesen", "lines": ["Blöcke auf N Fäden,", "eigener Deflate-", "Entpacker", "(gc_io::inflate),", "CRC-32 je Block", "(ARM: drei Ketten),", "virtuelle Offsets", "wie bgzf_tell"], "title_en": "Read BGZF", "lines_en": ["blocks on N threads,", "own Deflate", "decoder", "(gc_io::inflate),", "CRC-32 per block", "(ARM: three chains),", "virtual offsets", "as bgzf_tell"]},
+  {"id": "cram", "x": 210, "y": 420, "w": 230, "h": 70, "kind": "core", "title": "CRAM-Decoder", "lines": ["rANS, arith, fqzcomp"], "title_en": "CRAM decoder", "lines_en": ["rANS, arith, fqzcomp"]},
+  {"id": "fai", "x": 210, "y": 510, "w": 230, "h": 70, "kind": "step", "title": "FASTA + FAI", "lines": ["Index, Abschnitte"], "title_en": "FASTA + FAI", "lines_en": ["index, sequences"]},
+  {"id": "vcfrec", "x": 470, "y": 144, "w": 230, "h": 176, "kind": "step", "title": "VCF/BCF lesen", "lines": ["Textblöcke, Zeilen", "mit memchr;", "BCF-Datensätze", "als Bytes;", "Kopf: Contigs,", "INFO, FORMAT"], "title_en": "Read VCF/BCF", "lines_en": ["text blocks, lines", "with memchr;", "BCF records", "as bytes;", "header: contigs,", "INFO, FORMAT"]},
+  {"id": "bamrec", "x": 470, "y": 336, "w": 230, "h": 154, "kind": "step", "title": "BAM-Datensätze", "lines": ["roh ab refID,", "Felder ohne", "Dekodieren", "(gc_io::bam)"], "title_en": "BAM records", "lines_en": ["raw from refID,", "fields without", "decoding", "(gc_io::bam)"]},
+  {"id": "out_fai", "x": 470, "y": 510, "w": 230, "h": 70, "kind": "out", "title": "REF.fa.fai", "lines": ["faidx"], "title_en": "REF.fa.fai", "lines_en": ["faidx"]},
+  {"id": "view", "x": 730, "y": 144, "w": 230, "h": 56, "kind": "step", "title": "view", "lines": ["VCF <-> BCF"], "title_en": "view", "lines_en": ["VCF <-> BCF"]},
+  {"id": "norm", "x": 730, "y": 210, "w": 230, "h": 56, "kind": "step", "title": "norm", "lines": ["links, -m-"], "title_en": "norm", "lines_en": ["left-align, -m-"]},
+  {"id": "idx", "x": 730, "y": 276, "w": 230, "h": 110, "kind": "step", "title": "index, tabix", "lines": ["TBI, CSI, BAI", "bauen und", "abfragen"], "title_en": "index, tabix", "lines_en": ["TBI, CSI, BAI", "build and", "query"]},
+  {"id": "sam", "x": 730, "y": 406, "w": 230, "h": 84, "kind": "step", "title": "view (SAM)", "lines": ["Text auf N Fäden"], "title_en": "view (SAM)", "lines_en": ["text on N threads"]},
+  {"id": "out_vcf", "x": 990, "y": 144, "w": 250, "h": 122, "kind": "out", "title": "VCF, VCF.gz, BCF", "lines": ["BGZF schreiben", "(zlib-rs), N Fäden"], "title_en": "VCF, VCF.gz, BCF", "lines_en": ["BGZF written", "(zlib-rs), N threads"]},
+  {"id": "out_idx", "x": 990, "y": 276, "w": 250, "h": 110, "kind": "out", "title": ".tbi, .csi, .bai", "lines": ["oder Bereiche", "als Text"], "title_en": ".tbi, .csi, .bai", "lines_en": ["or regions", "as text"]},
+  {"id": "out_sam", "x": 990, "y": 406, "w": 250, "h": 84, "kind": "out", "title": "SAM", "lines": ["wie samtools view"], "title_en": "SAM", "lines_en": ["as samtools view"]}
+ ],
+ "arrows": [
+  {"from": "in_vcf", "to": "bgzf", "route": "h"},
+  {"from": "in_bcf", "to": "bgzf", "route": "h"},
+  {"from": "in_bam", "to": "bgzf", "route": "h"},
+  {"from": "in_cram", "to": "cram", "route": "h"},
+  {"from": "in_fa", "to": "fai", "route": "h"},
+  {"from": "fai", "to": "cram", "route": "v"},
+  {"from": "bgzf", "to": "vcfrec", "route": "h"},
+  {"from": "bgzf", "to": "bamrec", "route": "h"},
+  {"from": "cram", "to": "bamrec", "route": "h"},
+  {"from": "fai", "to": "out_fai", "route": "h"},
+  {"from": "vcfrec", "to": "view", "route": "h"},
+  {"from": "vcfrec", "to": "norm", "route": "h"},
+  {"from": "vcfrec", "to": "idx", "route": "h"},
+  {"from": "bamrec", "to": "idx", "route": "h"},
+  {"from": "bamrec", "to": "sam", "route": "h"},
+  {"from": "view", "to": "out_vcf", "route": "h"},
+  {"from": "norm", "to": "out_vcf", "route": "h"},
+  {"from": "idx", "to": "out_idx", "route": "h"},
+  {"from": "sam", "to": "out_sam", "route": "h"},
+  {"from": "bgzf", "to": "log", "route": "v"},
+  {"from": "vcfrec", "to": "log", "route": "v"},
+  {"from": "view", "to": "log", "route": "v"}
+ ]
+}
+</script>
+<script>
+// draws #schema-data with the English labels; the same routing rules as tests/ablauf.rs
+(function(){
+const en=document.documentElement.lang==='en',d=JSON.parse(document.getElementById('schema-data').textContent),s=document.getElementById('svg'),N='http://www.w3.org/2000/svg';
+const el=(t,a,p)=>{const e=document.createElementNS(N,t);for(const k in a)e.setAttribute(k,a[k]);(p||s).appendChild(e);return e};
+const defs=el('defs',{});const m=el('marker',{id:'ar',viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:7,markerHeight:7,orient:'auto'},defs);el('path',{d:'M0 0L10 5L0 10z',fill:'currentColor'},m);
+for(const l of d.lanes){const t=el('text',{x:20,y:l.y,'font-size':15,'font-weight':500,style:'fill:var(--acc-t)'});t.textContent=en?l.label_en:l.label;el('line',{x1:20,y1:l.y+8,x2:1250,y2:l.y+8,stroke:'currentColor','stroke-opacity':.25})}
+const B={};for(const b of d.boxes){B[b.id]=b;const gold=b.kind==='data'||b.kind==='core';
+el('rect',{x:b.x,y:b.y,width:b.w,height:b.h,rx:5,fill:'none',stroke:gold?'var(--acc)':'currentColor','stroke-width':gold?2:1.2,'stroke-dasharray':b.kind==='out'?'4 3':''}).style.stroke=gold?'var(--acc)':'';
+const t=el('text',{x:b.x+8,y:b.y+22,'font-size':15,'font-weight':500});t.textContent=en?b.title_en:b.title;
+(en?b.lines_en:b.lines).forEach((ln,i)=>{const u=el('text',{x:b.x+8,y:b.y+40+i*19,'font-size':15,opacity:.75});u.textContent=ln})}
+for(const a of d.arrows){const A=B[a.from],C=B[a.to];let x1,y1,x2,y2;
+if(a.route==='h'){const y=(Math.max(A.y,C.y)+Math.min(A.y+A.h,C.y+C.h))/2;y1=y2=y;if(C.x>=A.x+A.w){x1=A.x+A.w;x2=C.x}else{x1=A.x;x2=C.x+C.w}}
+else{const x=(Math.max(A.x,C.x)+Math.min(A.x+A.w,C.x+C.w))/2;x1=x2=x;if(C.y>=A.y+A.h){y1=A.y+A.h;y2=C.y}else{y1=A.y;y2=C.y+C.h}}
+el('line',{x1,y1,x2,y2,stroke:'currentColor','stroke-width':1.2,'marker-end':'url(#ar)'})}
+})();
+</script>
+
+<h2 id="befehle">Befehle</h2>
+<table>
+<tr><th>Befehl</th><th>Ersetzt</th><th>Was</th></tr>
+<tr><td><code>gc-io bgzip</code></td><td>bgzip</td><td>BGZF packen und entpacken</td></tr>
+<tr><td><code>gc-io tabix</code></td><td>tabix</td><td>TBI/CSI bauen, Bereiche lesen</td></tr>
+<tr><td><code>gc-io view</code></td><td>bcftools view, samtools view</td><td>VCF, VCF.gz und BCF umwandeln; BAM und CRAM als SAM-Text</td></tr>
+<tr><td><code>gc-io index</code></td><td>bcftools index, samtools index</td><td>CSI/TBI für VCF.gz und BCF, BAI/CSI für BAM</td></tr>
+<tr><td><code>gc-io norm</code></td><td>bcftools norm</td><td>links ausrichten und kürzen (-f), mehrallelische Stellen aufteilen (-m-)</td></tr>
+<tr><td><code>gc-io faidx</code></td><td>samtools faidx</td><td>FAI-Index</td></tr>
+<tr><td><code>gc-io mcp</code></td><td></td><td>MCP-Server für Agenten</td></tr>
+</table>
+
+<h2 id="lesen">Lesen</h2>
+<table>
+<tr><th>Baustein</th><th>Was passiert</th></tr>
+<tr><td><code>gc_io::bgzf</code></td><td>Ein Faden liest die Blockköpfe, N Fäden entpacken die Blöcke, die Ausgabe kommt in Dateireihenfolge. Jeder Block wird gegen seine CRC-32 und seine Länge (ISIZE) geprüft; ein Fehler endet mit GCIO-B003 oder GCIO-B004 statt mit falschen Daten.</td></tr>
+<tr><td><code>gc_io::inflate</code></td><td>Eigener Deflate-Entpacker: 64-Bit-Bitpuffer, Tabelleneinträge mit Länge und Zusatzbits, bis zu drei Literale je Schritt, Kopien in 8-Byte-Wörtern. Differenztest gegen zlib-rs auf verfälschten Strömen. Schalter GCIO_INFLATE=0.</td></tr>
+<tr><td><code>gc_io::vcf</code></td><td>VCF in Textblöcken, Zeilen und Felder mit memchr; BCF als Datensätze in Bytes. Der Kopf liefert Contigs, INFO, FORMAT und FILTER wie htslib (auch die Wörterbuch-Reihenfolge).</td></tr>
+<tr><td><code>gc_io::bam</code></td><td>BAM-Datensätze roh ab refID, Felder werden gelesen, ohne den Datensatz zu dekodieren; Bereiche über BAI oder CSI.</td></tr>
+<tr><td><code>gc_io::cram</code></td><td>CRAM 3.0 und 3.1: Container und Slices auf N Fäden; gzip, bzip2, lzma, rANS 4x8, rANS-Nx16, arithmetischer Kodierer, fqzcomp und Namens-Tokenisierer; Referenz-MD5 je Slice (GCIO-R002), Datensätze als BAM-Bytes.</td></tr>
+<tr><td><code>gc_io::fasta</code></td><td>FASTA über FAI; Zeilenlängen wie samtools geprüft.</td></tr>
+</table>
+
+<h2 id="schreiben">Schreiben</h2>
+<table>
+<tr><th>Ausgabe</th><th>Was passiert</th></tr>
+<tr><td>VCF, BCF</td><td>Zahlen wie printf %g (exakt per Ganzzahl gerundet, Schalter GCIO_FMT_G=0); Zeilen, die schon in htslib-Schreibweise vorliegen, gehen in norm unverändert durch (GCIO_DURCHREICHEN=0); reine GT-Zeilen mit einstelligen Allelen werden in einem Durchgang kodiert (GCIO_GT_FAST=0).</td></tr>
+<tr><td>SAM</td><td>Text auf N Fäden in Paketen zu 1 MB, Ausgabe in Lesereihenfolge.</td></tr>
+<tr><td>BGZF</td><td>Blöcke auf N Fäden mit zlib-rs (Stufe 6). Der Inhalt ist gleich; die gepackten Bytes unterscheiden sich von bgzip, das libdeflate nutzt.</td></tr>
+<tr><td>TBI, CSI, BAI</td><td>Bins, Chunks und lineare Liste wie htslib; Index wird unter vorläufigem Namen geschrieben und umbenannt.</td></tr>
+</table>
+
+<h2 id="gleich">Gleiche Ausgabe</h2>
+<p>In <span data-v="cloud-x86/summary.tsv:#:identical">35</span> von <span data-v="cloud-x86/summary.tsv:#:rows">35</span> Messungen (18 Fälle, 1 und 4 Fäden) ist die Ausgabe von gc-io gleich der des Originals: Standardausgabe und Indexdateien per MD5 verglichen, gepackte Ausgaben (BGZF, TBI, CSI) nach dem Entpacken. Dazu prüfen die Tests im Repo jede CRAM-Variante und jede Datensatzlänge.</p>
+
+<h2 id="tempo">Tempo</h2>
+<p>Wanduhrzeit des Originals geteilt durch die von gc-io (Median aus 3 Läufen, Cloud-Rechner x86-64 mit 4 Fäden; über 1 ist gc-io schneller).</p>
+<table>
+<tr><th>Fall</th><th>Original</th><th>Daten</th><th>1 Faden</th><th>4 Fäden</th><th>gleich</th></tr>
+<tr><td><code>bgzip_d_hg002</code></td><td>bgzip -d</td><td>GIAB HG002 VCF.gz</td><td class="n"><span data-v="cloud-x86/summary.tsv:bgzip_d_hg002:1:speedup">0,89</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:bgzip_d_hg002:4:speedup">2,73</span>x</td><td>ja</td></tr>
+<tr><td><code>bgzip_c_hg002</code></td><td>bgzip</td><td>GIAB HG002 VCF</td><td class="n"><span data-v="cloud-x86/summary.tsv:bgzip_c_hg002:1:speedup">1,31</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:bgzip_c_hg002:4:speedup">1,55</span>x</td><td>ja</td></tr>
+<tr><td><code>tabix_hg002</code></td><td>tabix -p vcf</td><td>GIAB HG002</td><td class="n"><span data-v="cloud-x86/summary.tsv:tabix_hg002:1:speedup">2,00</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:tabix_hg002:4:speedup">2,38</span>x</td><td>ja</td></tr>
+<tr><td><code>tabix_csi_kg22</code></td><td>tabix -C</td><td>1000G chr22</td><td class="n"><span data-v="cloud-x86/summary.tsv:tabix_csi_kg22:1:speedup">4,48</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:tabix_csi_kg22:4:speedup">9,27</span>x</td><td>ja</td></tr>
+<tr><td><code>vcf2bcf_hg002</code></td><td>bcftools view -Ou</td><td>GIAB HG002</td><td class="n"><span data-v="cloud-x86/summary.tsv:vcf2bcf_hg002:1:speedup">1,24</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:vcf2bcf_hg002:4:speedup">2,97</span>x</td><td>ja</td></tr>
+<tr><td><code>vcf2bcf_kg22</code></td><td>bcftools view -Ou</td><td>1000G chr22</td><td class="n"><span data-v="cloud-x86/summary.tsv:vcf2bcf_kg22:1:speedup">6,35</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:vcf2bcf_kg22:4:speedup">8,01</span>x</td><td>ja</td></tr>
+<tr><td><code>bcf2vcf_hg002</code></td><td>bcftools view</td><td>GIAB HG002</td><td class="n"><span data-v="cloud-x86/summary.tsv:bcf2vcf_hg002:1:speedup">0,93</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:bcf2vcf_hg002:4:speedup">2,04</span>x</td><td>ja</td></tr>
+<tr><td><code>bcf2vcf_kg22</code></td><td>bcftools view</td><td>1000G chr22</td><td class="n"><span data-v="cloud-x86/summary.tsv:bcf2vcf_kg22:1:speedup">1,70</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:bcf2vcf_kg22:4:speedup">4,32</span>x</td><td>ja</td></tr>
+<tr><td><code>index_bcf_hg002</code></td><td>bcftools index</td><td>GIAB HG002</td><td class="n"><span data-v="cloud-x86/summary.tsv:index_bcf_hg002:1:speedup">1,36</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:index_bcf_hg002:4:speedup">2,22</span>x</td><td>ja</td></tr>
+<tr><td><code>norm_split_hg002</code></td><td>bcftools norm -m-</td><td>GIAB HG002</td><td class="n"><span data-v="cloud-x86/summary.tsv:norm_split_hg002:1:speedup">3,36</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:norm_split_hg002:4:speedup">5,67</span>x</td><td>ja</td></tr>
+<tr><td><code>norm_ref_hg002</code></td><td>bcftools norm -f -m-</td><td>GIAB HG002</td><td class="n"><span data-v="cloud-x86/summary.tsv:norm_ref_hg002:1:speedup">1,86</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:norm_ref_hg002:4:speedup">4,94</span>x</td><td>ja</td></tr>
+<tr><td><code>norm_split_kg22</code></td><td>bcftools norm -m-</td><td>1000G chr22</td><td class="n"><span data-v="cloud-x86/summary.tsv:norm_split_kg22:1:speedup">8,10</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:norm_split_kg22:4:speedup">14,96</span>x</td><td>ja</td></tr>
+<tr><td><code>bam2sam</code></td><td>samtools view</td><td>HG00096 chr20 BAM</td><td class="n"><span data-v="cloud-x86/summary.tsv:bam2sam:1:speedup">1,99</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:bam2sam:4:speedup">1,17</span>x</td><td>ja</td></tr>
+<tr><td><code>bam_index</code></td><td>samtools index</td><td>HG00096 chr20 BAM</td><td class="n"><span data-v="cloud-x86/summary.tsv:bam_index:1:speedup">1,07</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:bam_index:4:speedup">1,26</span>x</td><td>ja</td></tr>
+<tr><td><code>cram30</code></td><td>samtools view</td><td>NA12878 CRAM 3.0</td><td class="n"><span data-v="cloud-x86/summary.tsv:cram30:1:speedup">1,38</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:cram30:4:speedup">1,61</span>x</td><td>ja</td></tr>
+<tr><td><code>cram31</code></td><td>samtools view</td><td>NA12878 CRAM 3.1</td><td class="n"><span data-v="cloud-x86/summary.tsv:cram31:1:speedup">1,04</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:cram31:4:speedup">1,61</span>x</td><td>ja</td></tr>
+<tr><td><code>cram31_archive</code></td><td>samtools view</td><td>NA12878 CRAM 3.1 archive</td><td class="n"><span data-v="cloud-x86/summary.tsv:cram31_archive:1:speedup">0,94</span>x</td><td class="n"><span data-v="cloud-x86/summary.tsv:cram31_archive:4:speedup">1,00</span>x</td><td>ja</td></tr>
+<tr><td><code>faidx_grch38</code></td><td>samtools faidx</td><td>GRCh38</td><td class="n"><span data-v="cloud-x86/summary.tsv:faidx_grch38:0:speedup">6,83</span>x</td><td class="n">-</td><td>ja</td></tr>
+</table>
+
+<h2 id="protokoll">Protokoll, Fehler, MCP</h2>
+<p>Mit <code>--log PREFIX</code> schreibt jeder Befehl PREFIX.log.jsonl und PREFIX.log.txt (Schema genome.log.v1): Kopf mit Version, Parametern, Schaltern und Eingaben mit CRC-32, den Schritt mit Zeit, Speicher und Zählungen, jede Entscheidung mit Grund, Fehler mit stabilem Code. <code>gc-io explain</code> erklärt einen Code, <code>gc-io mcp</code> macht alles für Agenten abfragbar.</p>
+<div class="note">Alle Zahlen dieser Seite kommen aus <code>validation/results</code>, geschrieben von <code>gc-io-validate bench</code>; ein Test vergleicht sie.</div>
+</div>
+</body>
+</html>

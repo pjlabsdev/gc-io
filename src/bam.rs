@@ -44,23 +44,23 @@ fn read_header<R: Read>(r: &mut R) -> io::Result<Header> {
     let mut m = [0u8; 4];
     r.read_exact(&mut m)?;
     if &m != b"BAM\x01" {
-        return Err(fehler(Code::A001, "keine BAM-Magie"));
+        return Err(fehler(Code::A001, "no BAM magic"));
     }
     let lt = read_i32(r)?;
     if !(0..1 << 30).contains(&lt) {
-        return Err(fehler(Code::A001, "Kopftextlänge ungültig"));
+        return Err(fehler(Code::A001, "header text length invalid"));
     }
     let mut text = vec![0u8; lt as usize];
     r.read_exact(&mut text)?;
     let n = read_i32(r)?;
     if !(0..1 << 24).contains(&n) {
-        return Err(fehler(Code::A001, "Referenzzahl ungültig"));
+        return Err(fehler(Code::A001, "reference count invalid"));
     }
     let mut refs = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let l = read_i32(r)?;
         if !(1..1 << 16).contains(&l) {
-            return Err(fehler(Code::A001, "Referenzname ungültig"));
+            return Err(fehler(Code::A001, "reference name invalid"));
         }
         let mut nm = vec![0u8; l as usize];
         r.read_exact(&mut nm)?;
@@ -87,25 +87,25 @@ fn read_raw<R: Read>(r: &mut R, out: &mut Vec<u8>) -> io::Result<bool> {
             if got == 0 {
                 return Ok(false);
             }
-            return Err(fehler(Code::A001, "Datensatz abgeschnitten"));
+            return Err(fehler(Code::A001, "record truncated"));
         }
         got += n;
     }
     let bs = i32::from_le_bytes(b);
     if !(32..1 << 28).contains(&bs) {
-        return Err(fehler(Code::A001, format!("block_size {bs} ungültig")));
+        return Err(fehler(Code::A001, format!("block_size {bs} invalid")));
     }
     out.clear();
     out.resize(bs as usize, 0);
     r.read_exact(out)
-        .map_err(|_| fehler(Code::A001, "Datensatz abgeschnitten"))?;
+        .map_err(|_| fehler(Code::A001, "record truncated"))?;
     let l_name = out[8] as usize;
     let n_cigar = u16::from_le_bytes([out[12], out[13]]) as usize;
     let l_seq = i32::from_le_bytes(out[16..20].try_into().unwrap());
     if l_seq < 0
         || 32 + l_name + 4 * n_cigar + (l_seq as usize).div_ceil(2) + l_seq as usize > out.len()
     {
-        return Err(fehler(Code::A001, "Feldlängen passen nicht zu block_size"));
+        return Err(fehler(Code::A001, "field lengths do not fit block_size"));
     }
     Ok(true)
 }
@@ -330,7 +330,7 @@ impl IndexedReader<BufReader<File>> {
         let ip = cands
             .iter()
             .find(|c| Path::new(c).exists())
-            .ok_or_else(|| fehler(Code::I001, format!("kein Index zu {s}")))?;
+            .ok_or_else(|| fehler(Code::I001, format!("no index for {s}")))?;
         let index = Index::read(File::open(ip)?)?;
         Self::with_index(BufReader::with_capacity(1 << 16, File::open(p)?), index)
     }

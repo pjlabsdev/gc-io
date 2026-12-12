@@ -62,7 +62,7 @@ pub fn build_fai<R: Read>(r: R) -> io::Result<Vec<FaiEntry>> {
                 } else if last_short || bases > e.line_bases || (bases < e.line_bases && false) {
                     return Err(fehler(
                         Code::F001,
-                        format!("{}: ungleiche Zeilenlängen", e.name),
+                        format!("{}: unequal line lengths", e.name),
                     ));
                 }
                 if bases < e.line_bases {
@@ -96,11 +96,11 @@ pub fn parse_fai(t: &str) -> io::Result<Vec<FaiEntry>> {
         .map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
             if f.len() < 5 {
-                return Err(fehler(Code::F001, format!("FAI-Zeile ungültig: {l}")));
+                return Err(fehler(Code::F001, format!("FAI line invalid: {l}")));
             }
             let n = |s: &str| {
                 s.parse::<u64>()
-                    .map_err(|_| fehler(Code::F001, format!("FAI-Zahl ungültig: {l}")))
+                    .map_err(|_| fehler(Code::F001, format!("FAI number invalid: {l}")))
             };
             Ok(FaiEntry {
                 name: f[0].into(),
@@ -210,7 +210,7 @@ impl Fasta {
             if t == 0 {
                 return Err(fehler(
                     Code::F001,
-                    format!("{}: FASTA passt nicht zum FAI", e.name),
+                    format!("{}: FASTA does not match the FAI", e.name),
                 ));
             }
             out.extend_from_slice(&raw[p..p + t]);

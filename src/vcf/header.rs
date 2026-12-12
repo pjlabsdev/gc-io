@@ -216,7 +216,7 @@ impl Header {
             }
         }
         if !have_chrom {
-            return Err(fehler(Code::V001, "Zeile #CHROM fehlt"));
+            return Err(fehler(Code::V001, "line #CHROM missing"));
         }
         h.ensure_pass();
         h.build_dicts();
@@ -238,7 +238,7 @@ impl Header {
     fn add_meta(&mut self, m: &str) -> io::Result<()> {
         let (k, v) = m
             .split_once('=')
-            .ok_or_else(|| fehler(Code::V001, format!("Meta-Zeile ohne '=': ##{m}")))?;
+            .ok_or_else(|| fehler(Code::V001, format!("meta line without '=': ##{m}")))?;
         let value = if v.starts_with('<') && v.ends_with('>') {
             Value::Structured(parse_structured(&v[1..v.len() - 1]).unwrap())
         } else {

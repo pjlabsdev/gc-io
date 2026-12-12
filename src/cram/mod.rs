@@ -26,13 +26,13 @@ use crate::fehler::{fehler, Code};
 use codec::{Blocks, Codec};
 
 pub(crate) fn kaputt(was: &str) -> io::Error {
-    fehler(Code::R001, format!("CRAM beschädigt: {was}"))
+    fehler(Code::R001, format!("CRAM damaged: {was}"))
 }
 
 pub(crate) fn nicht_unterstuetzt(was: &str) -> io::Error {
     fehler(
         Code::R003,
-        format!("CRAM: {was} wird noch nicht unterstützt"),
+        format!("CRAM: {was} is not supported yet"),
     )
 }
 
@@ -42,7 +42,7 @@ pub(crate) fn itf8(d: &[u8], p: &mut usize) -> io::Result<i32> {
         d.get(*p + k)
             .copied()
             .map(|b| b as u32)
-            .ok_or_else(|| kaputt("ITF8 abgeschnitten"))
+            .ok_or_else(|| kaputt("ITF8 truncated"))
     };
     let b0 = g(0)?;
     let (v, n) = if b0 < 0x80 {
@@ -68,10 +68,10 @@ pub(crate) fn itf8(d: &[u8], p: &mut usize) -> io::Result<i32> {
 
 /// LTF8: ganze Zahl mit 1–9 Bytes.
 pub(crate) fn ltf8(d: &[u8], p: &mut usize) -> io::Result<i64> {
-    let b0 = *d.get(*p).ok_or_else(|| kaputt("LTF8 abgeschnitten"))? as u64;
+    let b0 = *d.get(*p).ok_or_else(|| kaputt("LTF8 truncated"))? as u64;
     let n = (b0 as u8).leading_ones() as usize;
     if *p + n + 1 > d.len() {
-        return Err(kaputt("LTF8 abgeschnitten"));
+        return Err(kaputt("LTF8 truncated"));
     }
     let mut v = if n >= 7 { 0 } else { b0 & (0x7f >> n) };
     for k in 1..=n.min(8) {
@@ -98,24 +98,24 @@ struct RawBlock<'a> {
 
 fn read_block<'a>(d: &'a [u8], p: &mut usize, crc: bool) -> io::Result<RawBlock<'a>> {
     let st = *p;
-    let method = *d.get(*p).ok_or_else(|| kaputt("Block abgeschnitten"))?;
-    let ctype = *d.get(*p + 1).ok_or_else(|| kaputt("Block abgeschnitten"))?;
+    let method = *d.get(*p).ok_or_else(|| kaputt("block truncated"))?;
+    let ctype = *d.get(*p + 1).ok_or_else(|| kaputt("block truncated"))?;
     *p += 2;
     let id = itf8(d, p)?;
     let comp = itf8(d, p)?;
     let raw = itf8(d, p)?;
     if comp < 0 || raw < 0 {
-        return Err(kaputt("Blockgröße negativ"));
+        return Err(kaputt("block size negative"));
     }
     let data = d
         .get(*p..*p + comp as usize)
-        .ok_or_else(|| kaputt("Block abgeschnitten"))?;
+        .ok_or_else(|| kaputt("block truncated"))?;
     *p += comp as usize;
     if crc {
-        let c = d.get(*p..*p + 4).ok_or_else(|| kaputt("Block-CRC fehlt"))?;
+        let c = d.get(*p..*p + 4).ok_or_else(|| kaputt("block CRC missing"))?;
         let want = u32::from_le_bytes(c.try_into().unwrap());
         if crc32fast::hash(&d[st..*p]) != want {
-            return Err(kaputt("Block-CRC32 falsch"));
+            return Err(kaputt("block CRC32 wrong"));
         }
         *p += 4;
     }
@@ -137,7 +137,7 @@ fn uncompress(b: &RawBlock) -> io::Result<Vec<u8>> {
                 let mut o = Vec::with_capacity(b.raw_size);
                 flate2::read::MultiGzDecoder::new(b.data)
                     .read_to_end(&mut o)
-                    .map_err(|_| kaputt("gzip-Block nicht entpackbar"))?;
+                    .map_err(|_| kaputt("gzip block cannot be decompressed"))?;
                 o
             }
         },
@@ -146,13 +146,13 @@ fn uncompress(b: &RawBlock) -> io::Result<Vec<u8>> {
             let mut o = Vec::with_capacity(b.raw_size);
             bzip2_rs::DecoderReader::new(b.data)
                 .read_to_end(&mut o)
-                .map_err(|_| kaputt("bzip2-Block nicht entpackbar"))?;
+                .map_err(|_| kaputt("bzip2 block cannot be decompressed"))?;
             o
         }
         3 => {
             let mut o = Vec::with_capacity(b.raw_size);
             lzma_rs::xz_decompress(&mut io::BufReader::new(b.data), &mut o)
-                .map_err(|_| kaputt("lzma-Block nicht entpackbar"))?;
+                .map_err(|_| kaputt("lzma block cannot be decompressed"))?;
             o
         }
         5 => rans16::uncompress(b.data, None)?,
@@ -160,10 +160,10 @@ fn uncompress(b: &RawBlock) -> io::Result<Vec<u8>> {
         7 => fqz::uncompress(b.data)?,
         // Wie htslib: tok3 bestimmt die Länge selbst, keine Prüfung gegen raw_size.
         8 => return tok3::uncompress(b.data),
-        m => return Err(kaputt(&format!("unbekannte Blockmethode {m}"))),
+        m => return Err(kaputt(&format!("unknown block method {m}"))),
     };
     if out.len() != b.raw_size {
-        return Err(kaputt("entpackte Blocklänge passt nicht"));
+        return Err(kaputt("decompressed block length does not fit"));
     }
     Ok(out)
 }
@@ -194,13 +194,13 @@ fn read_container_hdr<R: Read>(
             if got == 0 {
                 return Ok(None);
             }
-            return Err(kaputt("Containerkopf abgeschnitten"));
+            return Err(kaputt("container header truncated"));
         }
         got += n;
     }
     let length = i32::from_le_bytes(len4);
     if length < 0 {
-        return Err(kaputt("Containerlänge negativ"));
+        return Err(kaputt("container length negative"));
     }
     // Der Rest des Kopfes ist höchstens 5*5+9*2+5*N+4 Bytes; schrittweise lesen.
     let mut h = len4.to_vec();
@@ -208,7 +208,7 @@ fn read_container_hdr<R: Read>(
         let s = h.len();
         h.resize(s + n, 0);
         r.read_exact(&mut h[s..])
-            .map_err(|_| kaputt("Containerkopf abgeschnitten"))
+            .map_err(|_| kaputt("container header truncated"))
     };
     // Felder einzeln lesen: dafür Bytes nachladen, bis die Zahl vollständig ist.
     let mut p = 4usize;
@@ -239,7 +239,7 @@ fn read_container_hdr<R: Read>(
     let n_blocks = next_itf8(&mut h, &mut p, false)? as i32;
     let n_land = next_itf8(&mut h, &mut p, false)?;
     if !(0..=1 << 20).contains(&n_land) {
-        return Err(kaputt("Zahl der Landmarken ungültig"));
+        return Err(kaputt("number of landmarks invalid"));
     }
     let mut landmarks = Vec::with_capacity(n_land as usize);
     for _ in 0..n_land {
@@ -252,7 +252,7 @@ fn read_container_hdr<R: Read>(
         }
         let want = u32::from_le_bytes(h[p..p + 4].try_into().unwrap());
         if crc32fast::hash(&h[..p]) != want {
-            return Err(kaputt("Containerkopf-CRC32 falsch"));
+            return Err(kaputt("container header CRC32 wrong"));
         }
         p += 4;
     }
@@ -262,7 +262,7 @@ fn read_container_hdr<R: Read>(
     let s = body.len();
     body.resize(s + rest, 0);
     r.read_exact(&mut body[s..])
-        .map_err(|_| kaputt("Container abgeschnitten"))?;
+        .map_err(|_| kaputt("container truncated"))?;
     let hdr = ContainerHdr {
         length: length as usize,
         ref_id,
@@ -379,12 +379,12 @@ impl CompHdr {
         for _ in 0..n {
             let k = d
                 .get(p..p + 2)
-                .ok_or_else(|| kaputt("Erhaltungskarte abgeschnitten"))?;
+                .ok_or_else(|| kaputt("preservation map truncated"))?;
             p += 2;
             let b = |p: usize| {
                 d.get(p)
                     .copied()
-                    .ok_or_else(|| kaputt("Erhaltungskarte abgeschnitten"))
+                    .ok_or_else(|| kaputt("preservation map truncated"))
             };
             match k {
                 b"RN" => {
@@ -405,7 +405,7 @@ impl CompHdr {
                 }
                 b"MI" | b"UI" | b"PI" => p += 1,
                 b"SM" => {
-                    let c = d.get(p..p + 5).ok_or_else(|| kaputt("SM abgeschnitten"))?;
+                    let c = d.get(p..p + 5).ok_or_else(|| kaputt("SM truncated"))?;
                     let alt: [&[u8; 4]; 5] = [b"CGTN", b"AGTN", b"ACTN", b"ACGN", b"ACGT"];
                     for r in 0..5 {
                         for (k, &base) in alt[r].iter().enumerate() {
@@ -417,7 +417,7 @@ impl CompHdr {
                 }
                 b"TD" => {
                     let sz = itf8(d, &mut p)? as usize;
-                    let t = d.get(p..p + sz).ok_or_else(|| kaputt("TD abgeschnitten"))?;
+                    let t = d.get(p..p + sz).ok_or_else(|| kaputt("TD truncated"))?;
                     p += sz;
                     if sz > 0 {
                         let t = if t.last() == Some(&0) {
@@ -439,7 +439,7 @@ impl CompHdr {
             }
         }
         if p - st != size {
-            return Err(kaputt("Erhaltungskarte hat falsche Länge"));
+            return Err(kaputt("preservation map has wrong length"));
         }
         // Kodierungen der Datenreihen
         let size = itf8(d, &mut p)? as usize;
@@ -448,13 +448,13 @@ impl CompHdr {
         for _ in 0..n {
             let k = d
                 .get(p..p + 2)
-                .ok_or_else(|| kaputt("Datenreihen-Karte abgeschnitten"))?;
+                .ok_or_else(|| kaputt("data series map truncated"))?;
             p += 2;
             let enc = itf8(d, &mut p)?;
             let sz = itf8(d, &mut p)? as usize;
             let par = d
                 .get(p..p + sz)
-                .ok_or_else(|| kaputt("Datenreihen-Karte abgeschnitten"))?;
+                .ok_or_else(|| kaputt("data series map truncated"))?;
             p += sz;
             if enc == 0 {
                 continue;
@@ -464,7 +464,7 @@ impl CompHdr {
             }
         }
         if p - st != size {
-            return Err(kaputt("Datenreihen-Karte hat falsche Länge"));
+            return Err(kaputt("data series map has wrong length"));
         }
         // Kodierungen der Tags
         let size = itf8(d, &mut p)? as usize;
@@ -476,12 +476,12 @@ impl CompHdr {
             let sz = itf8(d, &mut p)? as usize;
             let par = d
                 .get(p..p + sz)
-                .ok_or_else(|| kaputt("Tag-Karte abgeschnitten"))?;
+                .ok_or_else(|| kaputt("tag map truncated"))?;
             p += sz;
             h.tags.insert(key, Codec::parse(enc, par)?);
         }
         if p - st != size {
-            return Err(kaputt("Tag-Karte hat falsche Länge"));
+            return Err(kaputt("tag map has wrong length"));
         }
         Ok(h)
     }
@@ -490,7 +490,7 @@ impl CompHdr {
     fn c(&self, d: Ds) -> io::Result<&Codec> {
         self.ds[d as usize]
             .as_ref()
-            .ok_or_else(|| kaputt("Kodierung einer Datenreihe fehlt"))
+            .ok_or_else(|| kaputt("encoding of a data series missing"))
     }
 }
 
@@ -692,14 +692,14 @@ pub fn decode_container(
     let crc = ctx.major >= 3;
     let b = read_block(body, &mut p, crc)?;
     if b.ctype != COMPRESSION_HEADER {
-        return Err(kaputt("Kompressionskopf fehlt"));
+        return Err(kaputt("compression header missing"));
     }
     let comp = CompHdr::parse(&uncompress(&b)?)?;
     let mut n = 0usize;
     for (k, &lm) in ch.landmarks.iter().enumerate() {
         let mut q = lm as usize;
         if q >= body.len() {
-            return Err(kaputt("Landmarke hinter dem Containerende"));
+            return Err(kaputt("landmark past the end of the container"));
         }
         let end = ch
             .landmarks
@@ -733,7 +733,7 @@ fn parse_slice_hdr(b: &RawBlock, major: u8) -> io::Result<SliceHdr> {
         start = itf8(&d, &mut p)? as i64;
         span = itf8(&d, &mut p)? as i64;
         if start < 0 || span < 0 {
-            return Err(kaputt("Slice-Start oder -Spanne negativ"));
+            return Err(kaputt("slice start or span negative"));
         }
     }
     let n_records = itf8(&d, &mut p)?;
@@ -745,7 +745,7 @@ fn parse_slice_hdr(b: &RawBlock, major: u8) -> io::Result<SliceHdr> {
     let n_blocks = itf8(&d, &mut p)?;
     let n_ids = itf8(&d, &mut p)?;
     if !(1..10000).contains(&n_ids) {
-        return Err(kaputt("Zahl der Inhalts-IDs ungültig"));
+        return Err(kaputt("number of content IDs invalid"));
     }
     for _ in 0..n_ids {
         itf8(&d, &mut p)?;
@@ -753,7 +753,7 @@ fn parse_slice_hdr(b: &RawBlock, major: u8) -> io::Result<SliceHdr> {
     let ref_base_id = if mapped { itf8(&d, &mut p)? } else { -1 };
     let mut md5 = [0u8; 16];
     if major != 1 {
-        md5.copy_from_slice(d.get(p..p + 16).ok_or_else(|| kaputt("Slice-MD5 fehlt"))?);
+        md5.copy_from_slice(d.get(p..p + 16).ok_or_else(|| kaputt("slice MD5 missing"))?);
     }
     Ok(SliceHdr {
         ctype: b.ctype,
@@ -779,7 +779,7 @@ fn decode_slice(
     let crc = ctx.major >= 3;
     let hb = read_block(body, p, crc)?;
     if hb.ctype != MAPPED_SLICE && hb.ctype != 3 {
-        return Err(kaputt("Slice-Kopf erwartet"));
+        return Err(kaputt("slice header expected"));
     }
     let sh = parse_slice_hdr(&hb, ctx.major)?;
     let _ = sh.ctype;
@@ -804,15 +804,15 @@ fn decode_slice(
     let mut win: Option<RefWin> = None;
     if sh.ref_id >= 0 {
         if (sh.ref_id as usize) >= hrefs.len() {
-            return Err(kaputt("Slice verweist auf unbekannte Referenz"));
+            return Err(kaputt("slice refers to an unknown reference"));
         }
         let ref_len = hrefs[sh.ref_id as usize].1 as i64;
         if embed {
             let e = bl
                 .block(sh.ref_base_id)
-                .ok_or_else(|| kaputt("eingebettete Referenz fehlt"))?;
+                .ok_or_else(|| kaputt("embedded reference missing"))?;
             if (sh.span as usize) > e.len() {
-                return Err(kaputt("eingebettete Referenz zu kurz"));
+                return Err(kaputt("embedded reference too short"));
             }
             win = Some(RefWin {
                 seq: e.to_vec(),
@@ -825,7 +825,7 @@ fn decode_slice(
             let name = &hrefs[sh.ref_id as usize].0;
             let s = refs
                 .fetch(name, start - 1, end)?
-                .ok_or_else(|| fehler(Code::F001, format!("Referenz {name} nicht in der FASTA")))?;
+                .ok_or_else(|| fehler(Code::F001, format!("reference {name} not in the FASTA")))?;
             win = Some(RefWin { seq: s, start, end });
         }
         if let Some(w) = &win {
@@ -840,7 +840,7 @@ fn decode_slice(
                     return Err(fehler(
                         Code::R002,
                         format!(
-                            "MD5 der Referenz passt nicht bei {}:{}-{}",
+                            "MD5 of the reference does not match at {}:{}-{}",
                             name, w.start, w.end
                         ),
                     ));
@@ -860,7 +860,7 @@ fn decode_slice(
         let mut cr = Rec::default();
         let bf = bl.int(comp.c(Ds::BF)?)?;
         if !(0..0x1000).contains(&bf) {
-            return Err(kaputt("BAM-Flags ungültig"));
+            return Err(kaputt("BAM flags invalid"));
         }
         cr.flags = bf as u32;
         cr.cf = bl.int(comp.c(Ds::CF)?)? as u32;
@@ -870,9 +870,9 @@ fn decode_slice(
             if cr.ref_id >= 0 && !comp.no_ref && !multi.contains_key(&cr.ref_id) {
                 let (name, l) = hrefs
                     .get(cr.ref_id as usize)
-                    .ok_or_else(|| kaputt("unbekannte Referenz-ID"))?;
+                    .ok_or_else(|| kaputt("unknown reference ID"))?;
                 let s = refs.fetch(name, 0, *l as i64)?.ok_or_else(|| {
-                    fehler(Code::F001, format!("Referenz {name} nicht in der FASTA"))
+                    fehler(Code::F001, format!("reference {name} not in the FASTA"))
                 })?;
                 multi.insert(
                     cr.ref_id,
@@ -887,11 +887,11 @@ fn decode_slice(
             cr.ref_id = sh.ref_id;
         }
         if cr.ref_id < -1 || cr.ref_id >= hrefs.len() as i32 {
-            return Err(kaputt("unbekannte Referenz-ID"));
+            return Err(kaputt("unknown reference ID"));
         }
         cr.len = bl.int(comp.c(Ds::RL)?)?;
         if cr.len < 0 {
-            return Err(kaputt("negative Leselänge"));
+            return Err(kaputt("negative read length"));
         }
         let ap = bl.int(comp.c(Ds::AP)?)? as i64;
         cr.apos = if comp.ap_delta { ap + last_apos } else { ap };
@@ -938,7 +938,7 @@ fn decode_slice(
             .tl
             .get(tl as usize)
             .filter(|_| tl >= 0)
-            .ok_or_else(|| kaputt("TL zeigt ins Leere"))?;
+            .ok_or_else(|| kaputt("TL points nowhere"))?;
         let aux_st = bufs.aux.len();
         for key in keys {
             if &key[..2] == b"MD" {
@@ -951,7 +951,7 @@ fn decode_slice(
             let c = comp
                 .tags
                 .get(&id)
-                .ok_or_else(|| kaputt("Tag ohne Kodierung"))?;
+                .ok_or_else(|| kaputt("tag without encoding"))?;
             let s = bufs.aux.len();
             bufs.aux.extend_from_slice(key);
             let n = bl.array(c, &mut bufs.aux)?;
@@ -970,7 +970,7 @@ fn decode_slice(
         cr.seq = bufs.seqs.len();
         let len = cr.len as usize;
         if (bufs.seqs.len() + len) as u64 > LIMIT_SEQ {
-            return Err(kaputt("Slice zu groß"));
+            return Err(kaputt("slice too large"));
         }
         let w: Option<&RefWin> = if sh.ref_id == -2 {
             multi.get(&cr.ref_id)
@@ -983,7 +983,7 @@ fn decode_slice(
 
         if cr.flags & BAM_FUNMAP == 0 {
             if cr.apos <= 0 {
-                return Err(kaputt("Lesung mit Position ≤ 0 ohne Unmapped-Flag"));
+                return Err(kaputt("read with position <= 0 without unmapped flag"));
             }
             decode_seq(ctx, comp, &mut bl, &mut cr, w, &mut bufs, has_md, has_nm)?;
         } else {
@@ -1054,7 +1054,7 @@ fn decode_seq(
     }
     if let Some(w) = w {
         if cr.ref_id >= 0 && cr.apos < w.start {
-            return Err(kaputt("Lesung beginnt vor der Referenz des Slice"));
+            return Err(kaputt("read starts before the reference of the slice"));
         }
     }
     let fn_ = bl.int(comp.c(Ds::FN)?)?;
@@ -1094,7 +1094,7 @@ fn decode_seq(
     }
     macro_rules! beyond {
         () => {
-            return Err(kaputt("CIGAR reicht über die Referenz des Slice hinaus"))
+            return Err(kaputt("CIGAR runs past the reference of the slice"))
         };
     }
     // Byte in seq[pos-1] schreiben, falls im Lesebereich.
@@ -1108,11 +1108,11 @@ fn decode_seq(
         let mut pos = bl.int(comp.c(Ds::FP)?)? as i64;
         pos += prev_pos;
         if pos <= 0 {
-            return Err(kaputt("Merkmal vor dem Leseanfang"));
+            return Err(kaputt("feature before the start of the read"));
         }
         if pos > seq_pos {
             if pos > rl + 1 {
-                return Err(kaputt("Merkmal hinter dem Leseende"));
+                return Err(kaputt("feature past the end of the read"));
             }
             if let Some(w) = w.filter(|_| cr.ref_id >= 0) {
                 let frag = (pos - seq_pos) as usize;
@@ -1377,7 +1377,7 @@ fn decode_seq(
                 cig_len = cig_len.wrapping_add(v as u32);
                 ref_pos += v as i64;
             }
-            _ => return Err(kaputt(&format!("unbekanntes Merkmal '{}'", op as char))),
+            _ => return Err(kaputt(&format!("unknown feature '{}'", op as char))),
         }
     }
 
@@ -1508,7 +1508,7 @@ fn xref(recs: &mut [Rec]) -> io::Result<()> {
                         }
                         let nx = recs[id2].mate_line;
                         if nx <= id2 as i32 || nx >= n as i32 {
-                            return Err(kaputt("Partnerverweis ungültig"));
+                            return Err(kaputt("mate reference invalid"));
                         }
                         id2 = nx as usize;
                         if recs[id2].ref_id != refid {
@@ -1621,10 +1621,10 @@ fn write_bam(
     };
     let name: &[u8] = if name.is_empty() { b"*" } else { name };
     if name.len() > 254 {
-        return Err(kaputt("Lesename zu lang"));
+        return Err(kaputt("read name too long"));
     }
     if cr.rg < -1 || cr.rg >= ctx.rg.len() as i32 {
-        return Err(kaputt("Lesegruppe unbekannt"));
+        return Err(kaputt("read group unknown"));
     }
     let cig = &b.cigar[cr.cigar.0..cr.cigar.1];
     let l_seq = cr.len.max(0) as usize;
@@ -1701,7 +1701,7 @@ fn parse_sam_header(text: &[u8]) -> io::Result<RefsUndRg> {
                 }
                 match (sn, ln) {
                     (Some(s), Some(l)) => refs.push((s, l)),
-                    _ => return Err(kaputt("@SQ ohne SN oder LN")),
+                    _ => return Err(kaputt("@SQ without SN or LN")),
                 }
             }
             Some(b"@RG") => {
@@ -1748,31 +1748,31 @@ impl<R: Read> Reader<R> {
     pub fn new(mut r: R, refs: Box<dyn RefSource + Send>, prefix: Vec<u8>) -> io::Result<Self> {
         let mut def = [0u8; 26];
         r.read_exact(&mut def)
-            .map_err(|_| kaputt("Dateikopf abgeschnitten"))?;
+            .map_err(|_| kaputt("file header truncated"))?;
         if &def[..4] != b"CRAM" {
             return Err(fehler(
                 Code::R001,
-                "keine CRAM-Datei (Magie fehlt)".to_string(),
+                "not a CRAM file (magic missing)".to_string(),
             ));
         }
         let (major, minor) = (def[4], def[5]);
         if major != 3 {
-            return Err(nicht_unterstuetzt(&format!("CRAM-Version {major}.{minor}")));
+            return Err(nicht_unterstuetzt(&format!("CRAM version {major}.{minor}")));
         }
         let (_ch, body) =
-            read_container_hdr(&mut r, major)?.ok_or_else(|| kaputt("Kopfcontainer fehlt"))?;
+            read_container_hdr(&mut r, major)?.ok_or_else(|| kaputt("header container missing"))?;
         let mut p = 0usize;
         let b = read_block(&body, &mut p, true)?;
         if b.ctype != FILE_HEADER {
-            return Err(kaputt("erster Block ist kein Dateikopf"));
+            return Err(kaputt("first block is not a file header"));
         }
         let d = uncompress(&b)?;
         if d.len() < 4 {
-            return Err(kaputt("Dateikopf zu kurz"));
+            return Err(kaputt("file header too short"));
         }
         let l = i32::from_le_bytes(d[..4].try_into().unwrap());
         if l < 0 || 4 + l as usize > d.len() {
-            return Err(kaputt("Länge des SAM-Kopfs ungültig"));
+            return Err(kaputt("length of the SAM header invalid"));
         }
         let text = d[4..4 + l as usize].to_vec();
         let text = match memchr::memchr(0, &text) {

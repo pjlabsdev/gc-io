@@ -32,27 +32,27 @@ impl Codec {
             3 => {
                 let n = itf8(p, &mut i)?;
                 if !(0..=1 << 20).contains(&n) {
-                    return Err(kaputt("HUFFMAN: Symbolzahl ungültig"));
+                    return Err(kaputt("HUFFMAN: number of symbols invalid"));
                 }
                 let mut syms = Vec::with_capacity(n as usize);
                 for _ in 0..n {
                     syms.push(itf8(p, &mut i)? as i64);
                 }
                 if itf8(p, &mut i)? != n {
-                    return Err(kaputt("HUFFMAN: Längenzahl passt nicht"));
+                    return Err(kaputt("HUFFMAN: number of lengths does not fit"));
                 }
                 let mut codes = Vec::with_capacity(n as usize);
                 let mut max_len = 0;
                 for s in syms {
                     let l = itf8(p, &mut i)?;
                     if l < 0 {
-                        return Err(kaputt("HUFFMAN: negative Länge"));
+                        return Err(kaputt("HUFFMAN: negative length"));
                     }
                     max_len = max_len.max(l);
                     codes.push((s, l as u32, 0u32, 0i32));
                 }
                 if n > 0 && (max_len >= n || max_len > 31) {
-                    return Err(kaputt("HUFFMAN: Länge zu groß"));
+                    return Err(kaputt("HUFFMAN: length too large"));
                 }
                 codes.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
                 let mut val: i64 = -1;
@@ -61,7 +61,7 @@ impl Codec {
                 for c in codes.iter_mut() {
                     val += 1;
                     if val > max_val {
-                        return Err(kaputt("HUFFMAN: Codes ungültig"));
+                        return Err(kaputt("HUFFMAN: codes invalid"));
                     }
                     if c.1 > last_len {
                         val <<= c.1 - last_len;
@@ -87,7 +87,7 @@ impl Codec {
                 let a = Codec::parse(
                     e1,
                     p.get(i..i + s1)
-                        .ok_or_else(|| kaputt("BYTE_ARRAY_LEN zu kurz"))?,
+                        .ok_or_else(|| kaputt("BYTE_ARRAY_LEN too short"))?,
                 )?;
                 i += s1;
                 let e2 = itf8(p, &mut i)?;
@@ -95,13 +95,13 @@ impl Codec {
                 let b = Codec::parse(
                     e2,
                     p.get(i..i + s2)
-                        .ok_or_else(|| kaputt("BYTE_ARRAY_LEN zu kurz"))?,
+                        .ok_or_else(|| kaputt("BYTE_ARRAY_LEN too short"))?,
                 )?;
                 i += s2;
                 Codec::ByteArrayLen(Box::new(a), Box::new(b))
             }
             5 => {
-                let stop = *p.first().ok_or_else(|| kaputt("BYTE_ARRAY_STOP zu kurz"))?;
+                let stop = *p.first().ok_or_else(|| kaputt("BYTE_ARRAY_STOP too short"))?;
                 i = 1;
                 Codec::ByteArrayStop {
                     stop,
@@ -112,7 +112,7 @@ impl Codec {
                 let offset = itf8(p, &mut i)?;
                 let nbits = itf8(p, &mut i)?;
                 if !(0..=32).contains(&nbits) {
-                    return Err(kaputt("BETA: Bitzahl ungültig"));
+                    return Err(kaputt("BETA: bit count invalid"));
                 }
                 Codec::Beta {
                     offset,
@@ -123,17 +123,17 @@ impl Codec {
                 let offset = itf8(p, &mut i)?;
                 let k = itf8(p, &mut i)?;
                 if k < 0 {
-                    return Err(kaputt("SUBEXP: k ungültig"));
+                    return Err(kaputt("SUBEXP: k invalid"));
                 }
                 Codec::Subexp { offset, k }
             }
             9 => Codec::Gamma {
                 offset: itf8(p, &mut i)?,
             },
-            _ => return Err(super::nicht_unterstuetzt(&format!("Kodierung {enc}"))),
+            _ => return Err(super::nicht_unterstuetzt(&format!("encoding {enc}"))),
         };
         if i != p.len() {
-            return Err(kaputt("Kodierungsparameter haben falsche Länge"));
+            return Err(kaputt("encoding parameters have wrong length"));
         }
         Ok(c)
     }
@@ -203,7 +203,7 @@ impl Blocks {
 
     fn need(&self, n: u64) -> io::Result<()> {
         if self.bits_left() < n {
-            Err(kaputt("CORE-Block zu kurz"))
+            Err(kaputt("CORE block too short"))
         } else {
             Ok(())
         }
@@ -219,11 +219,11 @@ impl Blocks {
             return if n == 0 {
                 Ok(&[])
             } else {
-                Err(kaputt("externer Block fehlt"))
+                Err(kaputt("external block missing"))
             };
         };
         if e.1.len() - e.2 < n {
-            return Err(kaputt("externer Block zu kurz"));
+            return Err(kaputt("external block too short"));
         }
         let s = e.2;
         e.2 += n;
@@ -233,7 +233,7 @@ impl Blocks {
     fn ext_itf8(&mut self, id: i32) -> io::Result<i32> {
         let e = self
             .ext_mut(id)
-            .ok_or_else(|| kaputt("externer Block fehlt"))?;
+            .ok_or_else(|| kaputt("external block missing"))?;
         let mut p = e.2;
         let v = itf8(&e.1, &mut p)?;
         e.2 = p;
@@ -243,7 +243,7 @@ impl Blocks {
     fn huff(&mut self, h: &Huff) -> io::Result<i64> {
         let codes = &h.codes;
         if codes.is_empty() {
-            return Err(kaputt("HUFFMAN ohne Symbole benutzt"));
+            return Err(kaputt("HUFFMAN without symbols used"));
         }
         if codes[0].1 == 0 {
             return Ok(codes[0].0);
@@ -259,7 +259,7 @@ impl Blocks {
             }
             let ni = val - codes[idx].3 as i64;
             if ni < 0 || ni >= codes.len() as i64 {
-                return Err(kaputt("HUFFMAN: Code ungültig"));
+                return Err(kaputt("HUFFMAN: code invalid"));
             }
             idx = ni as usize;
             if codes[idx].2 as i64 == val && codes[idx].1 == len {
@@ -305,7 +305,7 @@ impl Blocks {
                 }
                 Ok(v.wrapping_sub(*offset))
             }
-            _ => Err(kaputt("Kodierung liefert keine Zahl")),
+            _ => Err(kaputt("encoding gives no number")),
         }
     }
 
@@ -314,7 +314,7 @@ impl Blocks {
         let mut n = 0;
         loop {
             if self.byte >= self.core.len() {
-                return Err(kaputt("CORE-Block zu kurz"));
+                return Err(kaputt("CORE block too short"));
             }
             let b = self.get_bit() == 1;
             if b != eins {
@@ -334,7 +334,7 @@ impl Blocks {
                 self.need(*nbits as u64)?;
                 Ok((self.bits(*nbits) as i32).wrapping_sub(*offset) as u8)
             }
-            _ => Err(kaputt("Kodierung liefert kein Byte")),
+            _ => Err(kaputt("encoding gives no byte")),
         }
     }
 
@@ -361,7 +361,7 @@ impl Blocks {
             Codec::ByteArrayLen(l, v) => {
                 let n = self.int(l)?;
                 if n < 0 {
-                    return Err(kaputt("negative Feldlänge"));
+                    return Err(kaputt("negative field length"));
                 }
                 self.bytes_n(v, n as usize, out)?;
                 Ok(n as usize)
@@ -369,9 +369,9 @@ impl Blocks {
             Codec::ByteArrayStop { stop, id } => {
                 let e = self
                     .ext_mut(*id)
-                    .ok_or_else(|| kaputt("externer Block fehlt"))?;
+                    .ok_or_else(|| kaputt("external block missing"))?;
                 if e.2 >= e.1.len() {
-                    return Err(kaputt("externer Block zu kurz"));
+                    return Err(kaputt("external block too short"));
                 }
                 let s = e.2;
                 let n = memchr::memchr(*stop, &e.1[s..]).unwrap_or(e.1.len() - s);

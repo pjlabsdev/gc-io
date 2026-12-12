@@ -201,17 +201,60 @@ impl<'a> Iterator for Teile<'a> {
 /// Kodiert eine VCF-Datenzeile (ohne Zeilenende) als BCF-Datensatz inklusive der beiden
 /// Längenfelder. Fehlende Kopfzeilen werden wie bei htslib ergänzt (`hdr` ändert sich).
 pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
-    let mut cols: Vec<&[u8]> = Vec::with_capacity(10 + hdr.samples.len());
-    cols.extend(split(line, b'\t'));
-    if cols.len() < 8 {
-        return Err(fehler(Code::V002, format!("nur {} Spalten", cols.len())));
+    encode_mit(hdr, line, out, schnell_gt())
+}
+
+/// Schalter `GCIO_GT_FAST=0`: Zeilen mit FORMAT `GT` und nur `d|d`/`d/d` nehmen den
+/// allgemeinen Weg.
+fn schnell_gt() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("GCIO_GT_FAST").map_or(true, |x| x != "0"))
+}
+
+/// Probenteil einer Zeile mit FORMAT `GT`, wenn jede Probe genau `d|d` oder `d/d` mit einer
+/// Ziffer ist (1000 Genomes): die BCF-Werte als int8, 2 je Probe, wie der allgemeine Weg sie
+/// schreibt ((Allel + 1) << 1 | phasiert). Sonst `None`. 1000G chr22 VCF→BCF mit 1 Faden
+/// verbrachte vorher die meiste Zeit im Zerlegen der 2504 Probenfelder je Zeile.
+fn gt_kompakt(r: &[u8], n: usize) -> Option<Vec<u8>> {
+    if n == 0 || r.len() != 4 * n - 1 {
+        return None;
     }
-    let chrom = std::str::from_utf8(cols[0]).map_err(|_| fehler(Code::V002, "CHROM kein UTF-8"))?;
+    let mut v = vec![0u8; 2 * n];
+    let mut ok = true;
+    for (i, w) in v.chunks_exact_mut(2).enumerate() {
+        let g = &r[4 * i..4 * i + 3];
+        let (a, sep, b) = (g[0].wrapping_sub(b'0'), g[1], g[2].wrapping_sub(b'0'));
+        let tab = 4 * i + 3 >= r.len() || r[4 * i + 3] == b'\t';
+        ok &= a < 10 && b < 10 && (sep == b'|' || sep == b'/') && tab;
+        w[0] = (a.wrapping_add(1)) << 1;
+        w[1] = ((b.wrapping_add(1)) << 1) | (sep == b'|') as u8;
+    }
+    ok.then_some(v)
+}
+
+fn encode_mit(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>, schnell: bool) -> io::Result<()> {
+    let mut cols: Vec<&[u8]> = Vec::with_capacity(10 + hdr.samples.len());
+    let mut teile = split(line, b'\t');
+    cols.extend(teile.by_ref().take(9));
+    let mut gt = None;
+    if !teile.fertig {
+        let rest = teile.s;
+        if schnell && cols[8] == b"GT" {
+            gt = gt_kompakt(rest, hdr.samples.len());
+        }
+        if gt.is_none() {
+            cols.extend(teile);
+        }
+    }
+    if cols.len() < 8 {
+        return Err(fehler(Code::V002, format!("only {} columns", cols.len())));
+    }
+    let chrom = std::str::from_utf8(cols[0]).map_err(|_| fehler(Code::V002, "CHROM not UTF-8"))?;
     let tid = match hdr.contig_id(chrom) {
         Some(t) => t,
         None => hdr.add_contig(chrom),
     };
-    let pos = parse_i32(cols[1]).ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))? - 1;
+    let pos = parse_i32(cols[1]).ok_or_else(|| fehler(Code::V002, "POS not a number"))? - 1;
     let ref_ = cols[3];
     let mut rlen = ref_.len() as i32;
     let qual = if cols[5] == b"." {
@@ -311,7 +354,19 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
     let n_sample = hdr.samples.len();
     let mut n_fmt = 0u32;
     let shared_len = out.len() - shared_start;
-    if n_sample > 0 && cols.len() > 8 && cols[8] != b"." {
+    if let Some(g) = &gt {
+        let def = match hdr.format.get("GT") {
+            Some(d) => *d,
+            None => {
+                hdr.add_dummy("FORMAT", "GT");
+                hdr.format["GT"]
+            }
+        };
+        n_fmt = 1;
+        enc_int1(out, def.idx as i32);
+        enc_size(out, 2, BT_INT8);
+        out.extend_from_slice(g);
+    } else if n_sample > 0 && cols.len() > 8 && cols[8] != b"." {
         let keys: Vec<&[u8]> = split(cols[8], b':').collect();
         let nk = keys.len();
         // Feldgrenzen aller Proben flach ablegen (keine Zuteilung je Probe: 1000G hat
@@ -490,7 +545,7 @@ struct Rd<'a> {
 impl<'a> Rd<'a> {
     fn need(&self, n: usize) -> io::Result<()> {
         if self.p + n > self.b.len() {
-            return Err(fehler(Code::C001, "Datensatz abgeschnitten"));
+            return Err(fehler(Code::C001, "record truncated"));
         }
         Ok(())
     }
@@ -518,7 +573,7 @@ impl<'a> Rd<'a> {
         if n == 15 {
             let v = self.typed_int()?;
             if v < 0 {
-                return Err(fehler(Code::C001, "negative Länge"));
+                return Err(fehler(Code::C001, "negative length"));
             }
             n = v as usize;
         }
@@ -527,7 +582,7 @@ impl<'a> Rd<'a> {
     fn typed_int(&mut self) -> io::Result<i32> {
         let (n, ty) = self.size()?;
         if n != 1 {
-            return Err(fehler(Code::C001, "Ganzzahl erwartet"));
+            return Err(fehler(Code::C001, "integer expected"));
         }
         self.int(ty)
     }
@@ -550,7 +605,7 @@ impl<'a> Rd<'a> {
                 }
             }
             BT_INT32 => self.i32()?,
-            _ => return Err(fehler(Code::C001, format!("Typ {ty} ist keine Ganzzahl"))),
+            _ => return Err(fehler(Code::C001, format!("type {ty} is not an integer"))),
         })
     }
 }
@@ -561,7 +616,7 @@ fn type_size(ty: u8) -> io::Result<usize> {
         BT_INT8 | BT_CHAR => 1,
         BT_INT16 => 2,
         BT_INT32 | BT_FLOAT => 4,
-        _ => return Err(fehler(Code::C001, format!("unbekannter Typ {ty}"))),
+        _ => return Err(fehler(Code::C001, format!("unknown type {ty}"))),
     })
 }
 
@@ -749,7 +804,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
         .contigs
         .get(tid as usize)
         .and_then(|x| x.as_deref())
-        .ok_or_else(|| fehler(Code::C002, format!("Contig #{tid} nicht im Kopf")))?;
+        .ok_or_else(|| fehler(Code::C002, format!("contig #{tid} not in the header")))?;
     out.extend_from_slice(name.as_bytes());
     out.push(b'\t');
     push_int(out, pos + 1);
@@ -799,7 +854,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
                 .dict
                 .get(x as usize)
                 .and_then(|x| x.as_deref())
-                .ok_or_else(|| fehler(Code::C002, format!("FILTER #{x} nicht im Kopf")))?;
+                .ok_or_else(|| fehler(Code::C002, format!("FILTER #{x} not in the header")))?;
             out.extend_from_slice(nm.as_bytes());
         }
     }
@@ -813,7 +868,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
             .dict
             .get(k as usize)
             .and_then(|x| x.as_deref())
-            .ok_or_else(|| fehler(Code::C002, format!("INFO #{k} nicht im Kopf")))?;
+            .ok_or_else(|| fehler(Code::C002, format!("INFO #{k} not in the header")))?;
         if i > 0 {
             out.push(b';');
         }
@@ -848,7 +903,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
                 .dict
                 .get(k as usize)
                 .and_then(|x| x.as_deref())
-                .ok_or_else(|| fehler(Code::C002, format!("FORMAT #{k} nicht im Kopf")))?;
+                .ok_or_else(|| fehler(Code::C002, format!("FORMAT #{k} not in the header")))?;
             fields.push((key, n, ty, start, sz));
         }
         out.push(b'\t');
@@ -981,7 +1036,7 @@ fn write_vec(r: &mut Rd, n: usize, ty: u8, out: &mut Vec<u8>, sep: u8) -> io::Re
             }
         }
         BT_NULL => {}
-        _ => return Err(fehler(Code::C001, format!("unbekannter Typ {ty}"))),
+        _ => return Err(fehler(Code::C001, format!("unknown type {ty}"))),
     }
     if out.len() == start_len {
         out.push(b'.');
@@ -1060,6 +1115,57 @@ mod g_test {
             for w in [0.5f64, 9.999995, 9.999994, 9.999996, 1.000005, 0.999999] {
                 beide((w * p) as f32);
             }
+        }
+    }
+
+    /// GT-Schnellweg gleich dem allgemeinen: Zufallszeilen mit d|d und d/d, dazu Zeilen, die
+    /// zurückfallen müssen (fehlendes Allel, haploid, zwei Ziffern, weitere FORMAT-Felder,
+    /// falsche Probenzahl, Zeilenende mit \r).
+    #[test]
+    fn gt_schnell_wie_allgemein() {
+        let n = 7;
+        let mut h = String::from("##fileformat=VCFv4.2\n##contig=<ID=22>\n##FORMAT=<ID=GT,Number=1,Type=String,Description=\"g\">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT");
+        for i in 0..n {
+            h.push_str(&format!("\tS{i}"));
+        }
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut zufall = |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % m
+        };
+        let mut zeilen: Vec<String> = Vec::new();
+        for z in 0..400 {
+            let mut l = format!("22\t{}\t.\tA\tC,G\t.\tPASS\tAC=1\tGT", 100 + z);
+            for _ in 0..n {
+                let sep = if zufall(2) == 0 { '|' } else { '/' };
+                l.push_str(&format!("\t{}{sep}{}", zufall(10), zufall(10)));
+            }
+            zeilen.push(l);
+        }
+        let base = zeilen[0].clone();
+        for probe in ["./.", "1", "10|1", "0|.", "0||1"] {
+            let mut p: Vec<&str> = base.split('\t').collect();
+            p[9] = probe;
+            zeilen.push(p.join("\t"));
+        }
+        zeilen.push(format!("{base}\r"));
+        zeilen.push(base.rsplit_once('\t').unwrap().0.to_string());
+        zeilen.push(format!("{base}\t0|0"));
+        zeilen.push(base.replace("\tGT\t", "\tGT:DP\t"));
+        let mut s = base.clone();
+        s.truncate(s.len() - 2);
+        zeilen.push(s);
+        for l in &zeilen {
+            let mut h1 = Header::parse(&h).unwrap();
+            let mut h2 = Header::parse(&h).unwrap();
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            let ra = encode_mit(&mut h1, l.as_bytes(), &mut a, true);
+            let rb = encode_mit(&mut h2, l.as_bytes(), &mut b, false);
+            assert_eq!(ra.is_ok(), rb.is_ok(), "{l}");
+            assert!(a == b, "{l}");
+            assert_eq!(h1.to_bcf_text(), h2.to_bcf_text(), "{l}");
         }
     }
 }

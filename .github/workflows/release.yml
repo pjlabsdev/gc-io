@@ -1,0 +1,90 @@
+name: Release packages
+# Builds gc-io for macOS, Linux and Windows when a release is published and attaches one ZIP (and a
+# tar.gz on macOS and Linux) per system to it. The names carry no version, so
+# https://github.com/pjlabsdev/gc-io/releases/latest/download/<name> always gives the newest one;
+# `gc-io update` uses the same names.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the packages to (e.g. v1.0.0)"
+        required: true
+permissions:
+  contents: write
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            zip: gc-io-macos.zip
+          - os: ubuntu-22.04
+            zip: gc-io-linux-x86_64.zip
+          - os: windows-latest
+            zip: gc-io-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Build (macOS, universal arm64 + x86_64)
+        if: runner.os == 'macOS'
+        env:
+          GCIO_COMMIT: ${{ github.sha }}
+        run: |
+          cargo build --release --locked --bin gc-io --target aarch64-apple-darwin
+          cargo build --release --locked --bin gc-io --target x86_64-apple-darwin
+          mkdir -p pkg/gc-io
+          lipo -create -output pkg/gc-io/gc-io target/aarch64-apple-darwin/release/gc-io target/x86_64-apple-darwin/release/gc-io
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        env:
+          GCIO_COMMIT: ${{ github.sha }}
+        run: |
+          cargo build --release --locked --bin gc-io
+          mkdir -p pkg/gc-io
+          cp target/release/gc-io pkg/gc-io/
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GCIO_COMMIT: ${{ github.sha }}
+        run: |
+          cargo build --release --locked --bin gc-io
+          mkdir -p pkg/gc-io
+          cp target/release/gc-io.exe pkg/gc-io/
+      - name: Check the program
+        shell: bash
+        run: |
+          ls pkg/gc-io
+          if [ -f pkg/gc-io/gc-io.exe ]; then pkg/gc-io/gc-io.exe --version; else pkg/gc-io/gc-io --version; fi
+      - name: Add documents
+        shell: bash
+        run: |
+          cp LICENSE CHANGELOG.md CITATION.cff README.md pkg/gc-io/
+          cp -r docs/manual pkg/gc-io/manual
+          chmod +x pkg/gc-io/gc-io 2>/dev/null || true
+      - name: ZIP (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: |
+          cd pkg && zip -r -X "../${{ matrix.zip }}" gc-io
+          tar czf "../$(basename "${{ matrix.zip }}" .zip).tar.gz" gc-io
+      - name: ZIP (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path pkg/gc-io -DestinationPath "${{ matrix.zip }}"
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$TAG" "${{ matrix.zip }}" --clobber --repo "${{ github.repository }}"
+          if [ "${{ runner.os }}" != Windows ]; then gh release upload "$TAG" "$(basename "${{ matrix.zip }}" .zip).tar.gz" --clobber --repo "${{ github.repository }}"; fi
