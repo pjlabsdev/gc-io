@@ -194,6 +194,13 @@ impl QualModels {
             max_sym,
         }
     }
+    /// Für den nächsten Block bereitmachen: nur die Bereit-Marken zurücksetzen; `init` belegt
+    /// jedes Modell beim ersten Gebrauch vollständig neu, alte Inhalte wirken also nicht nach.
+    fn zuruecksetzen(&mut self, max_sym: usize) {
+        self.bereit.fill(false);
+        self.max_sym = max_sym;
+    }
+
     #[inline]
     fn decode(&mut self, ctx: usize, rc: &mut Rc) -> io::Result<u16> {
         let f = &mut self.f[ctx * Self::W..(ctx + 1) * Self::W];
@@ -203,6 +210,10 @@ impl QualModels {
         }
         dec(f, &mut self.tot[ctx], rc)
     }
+}
+
+thread_local! {
+    static MODELLE: std::cell::RefCell<Option<QualModels>> = const { std::cell::RefCell::new(None) };
 }
 
 pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
@@ -253,7 +264,15 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
     }
     k += gi;
 
-    let mut qual = QualModels::new(max_sym as usize + 1);
+    // Modelle je Faden wiederverwenden: 68 MB frisch anzulegen kostete je Block Tausende
+    // Seitenfehler (CRAM archive: ~1 s Systemzeit auf 970.000 Lesungen).
+    let mut qual = match MODELLE.with(|m| m.borrow_mut().take()) {
+        Some(mut q) => {
+            q.zuruecksetzen(max_sym as usize + 1);
+            q
+        }
+        None => QualModels::new(max_sym as usize + 1),
+    };
     let mut lenm = [
         Model::new(256, 256),
         Model::new(256, 256),
@@ -360,5 +379,6 @@ pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
             i += l;
         }
     }
+    MODELLE.with(|m| *m.borrow_mut() = Some(qual));
     Ok(out)
 }

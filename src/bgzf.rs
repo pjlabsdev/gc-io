@@ -157,7 +157,7 @@ pub fn inflate_block(block: &[u8], out: &mut Vec<u8>, dec: &mut Entpacker) -> io
             ));
         }
     }
-    if crc32fast::hash(out) != crc {
+    if crate::crc::crc32(out) != crc {
         return Err(fehler(Code::B004, "CRC32 falsch"));
     }
     Ok(())

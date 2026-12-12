@@ -11,6 +11,7 @@
 pub mod bam;
 pub mod bgzf;
 pub mod cram;
+pub mod crc;
 pub mod fasta;
 pub mod fehler;
 pub mod index;
