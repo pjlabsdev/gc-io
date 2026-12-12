@@ -247,7 +247,7 @@ pub fn meta_bytes(conf: &Conf, names: &[Vec<u8>]) -> Vec<u8> {
 /// Liest Conf und Namen aus `meta`.
 pub fn parse_meta(meta: &[u8]) -> io::Result<(Conf, Vec<Vec<u8>>)> {
     if meta.len() < 28 {
-        return Err(fehler(Code::I001, "Tabix-Kopf zu kurz"));
+        return Err(fehler(Code::I001, "tabix header too short"));
     }
     let g = |i: usize| i32::from_le_bytes(meta[i * 4..i * 4 + 4].try_into().unwrap());
     let conf = Conf {
@@ -260,7 +260,7 @@ pub fn parse_meta(meta: &[u8]) -> io::Result<(Conf, Vec<Vec<u8>>)> {
     };
     let l = g(6) as usize;
     if 28 + l > meta.len() {
-        return Err(fehler(Code::I001, "Tabix-Namen abgeschnitten"));
+        return Err(fehler(Code::I001, "tabix names truncated"));
     }
     let names = meta[28..28 + l]
         .split(|&c| c == 0)
@@ -312,7 +312,7 @@ pub fn build<R: Read + Send + 'static>(
         let (name, beg, end) = parse_interval(conf, l).ok_or_else(|| {
             fehler(
                 Code::V002,
-                format!("Zeile {lineno}: zu wenige Spalten für den Index"),
+                format!("line {lineno}: too few columns for the index"),
             )
         })?;
         let tid = match ids.get(name) {
@@ -327,7 +327,7 @@ pub fn build<R: Read + Send + 'static>(
         idx.as_mut()
             .unwrap()
             .push(tid, beg, end, r.virtual_position(), true)
-            .map_err(|e| fehler(Code::I002, format!("Zeile {lineno}: {e}")))?;
+            .map_err(|e| fehler(Code::I002, format!("line {lineno}: {e}")))?;
     }
     let mut idx = idx.unwrap_or_else(|| Index::new(fmt, 0, last_off, min_shift, n_lvls));
     idx.finish(r.virtual_position());
@@ -371,7 +371,7 @@ pub fn parse_region(s: &str) -> io::Result<(String, i64, i64)> {
     let num = |t: &str| -> io::Result<i64> {
         t.replace(',', "")
             .parse::<i64>()
-            .map_err(|_| fehler(Code::I003, format!("Region {s}: Zahl ungültig")))
+            .map_err(|_| fehler(Code::I003, format!("region {s}: number invalid")))
     };
     let (beg, end) = match rest {
         None => (0, i64::MAX >> 2),
@@ -382,7 +382,7 @@ pub fn parse_region(s: &str) -> io::Result<(String, i64, i64)> {
         },
     };
     if beg < 0 || beg >= end {
-        return Err(fehler(Code::I003, format!("Region {s}: Start nach Ende")));
+        return Err(fehler(Code::I003, format!("region {s}: start after end")));
     }
     Ok((name.to_string(), beg, end))
 }
@@ -403,7 +403,7 @@ impl Tabix<BufReader<File>> {
         let idx_path = [format!("{p}.tbi"), format!("{p}.csi")]
             .into_iter()
             .find(|x| Path::new(x).exists())
-            .ok_or_else(|| fehler(Code::I001, format!("kein Index zu {p}")))?;
+            .ok_or_else(|| fehler(Code::I001, format!("no index for {p}")))?;
         let index = Index::read(File::open(idx_path)?)?;
         Self::with_index(BufReader::with_capacity(1 << 16, File::open(path)?), index)
     }

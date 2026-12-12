@@ -66,7 +66,7 @@ pub fn realign(
         return Err(fehler(
             Code::F001,
             format!(
-                "REF passt nicht zur Referenz an Position {}: FASTA '{}' gegen VCF '{}'",
+                "REF does not match the reference at position {}: FASTA '{}' against VCF '{}'",
                 *pos + 1,
                 String::from_utf8_lossy(&r),
                 String::from_utf8_lossy(&als[0])
@@ -228,16 +228,16 @@ pub fn norm_line<'a>(
 ) -> io::Result<(usize, i64, Cow<'a, [u8]>, Outcome)> {
     let mut f: Vec<&[u8]> = line.splitn(6, |&c| c == b'\t').collect();
     if f.len() < 6 {
-        return Err(fehler(Code::V002, "zu wenige Spalten"));
+        return Err(fehler(Code::V002, "too few columns"));
     }
     let chrom = std::str::from_utf8(f[0]).unwrap_or("");
     let rid = fa
         .id(chrom)
-        .ok_or_else(|| fehler(Code::F001, format!("{chrom} fehlt in der Referenz")))?;
+        .ok_or_else(|| fehler(Code::F001, format!("{chrom} missing in the reference")))?;
     let pos1: i64 = std::str::from_utf8(f[1])
         .ok()
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))?;
+        .ok_or_else(|| fehler(Code::V002, "POS not a number"))?;
     let mut pos = (pos1 - 1).max(0) as u64;
     let mut als: Vec<Vec<u8>> = vec![f[3].to_vec()];
     if f[4] != b"." {
@@ -270,7 +270,7 @@ fn ohne_fasta_oder<'a>(
         .next()
         .and_then(|p| std::str::from_utf8(p).ok())
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))?;
+        .ok_or_else(|| fehler(Code::V002, "POS not a number"))?;
     // Nur Gleichheit zählt (Chromosomwechsel leert den Sortierpuffer).
     let mut rid = 0xcbf2_9ce4_8422_2325u64;
     for &c in chrom {
@@ -499,7 +499,7 @@ pub fn run(
         drop(job_tx);
         let wr = writer
             .join()
-            .map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+            .map_err(|_| io::Error::other("writer thread crashed"))?;
         if let Some(e) = read_err {
             return Err(e);
         }

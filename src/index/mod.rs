@@ -183,12 +183,12 @@ impl Index {
         }
         if self.z.last_tid != tid || (self.z.last_tid >= 0 && tid < 0) {
             if tid >= 0 && self.n_no_coor > 0 {
-                return Err(fehler(Code::I002, "Datensätze ohne Position nicht am Ende"));
+                return Err(fehler(Code::I002, "records without position not at the end"));
             }
             if tid >= 0 && self.refs[tid as usize].bins.is_some() {
                 return Err(fehler(
                     Code::I002,
-                    format!("Chromosom #{tid} nicht zusammenhängend"),
+                    format!("chromosome #{tid} not contiguous"),
                 ));
             }
             self.z.last_tid = tid;
@@ -196,7 +196,7 @@ impl Index {
         } else if tid >= 0 && self.z.last_coor > beg {
             return Err(fehler(
                 Code::I002,
-                format!("Positionen auf Chromosom #{tid} nicht sortiert"),
+                format!("positions on chromosome #{tid} not sorted"),
             ));
         }
         if tid >= 0 {
@@ -507,10 +507,10 @@ impl Index {
                 meta = c.take(l)?.to_vec();
                 n_ref = c.i32()? as usize;
             }
-            _ => return Err(fehler(Code::I001, "keine Index-Magie (TBI/CSI/BAI)")),
+            _ => return Err(fehler(Code::I001, "no index magic (TBI/CSI/BAI)")),
         }
         if min_shift > 32 || n_lvls > 12 || n_ref > 1 << 24 {
-            return Err(fehler(Code::I001, "Indexkopf außerhalb der Grenzen"));
+            return Err(fehler(Code::I001, "index header out of bounds"));
         }
         let mut idx = Index::new(fmt, 0, 0, min_shift, n_lvls);
         idx.meta = meta;
@@ -518,7 +518,7 @@ impl Index {
         for _ in 0..n_ref {
             let nb = c.i32()?;
             if nb < 0 {
-                return Err(fehler(Code::I001, "negative Bin-Zahl"));
+                return Err(fehler(Code::I001, "negative bin count"));
             }
             let mut r = RefIndex::default();
             if nb > 0 {
@@ -528,7 +528,7 @@ impl Index {
                     let loff = if fmt == Format::Csi { c.u64()? } else { 0 };
                     let nc = c.i32()?;
                     if nc < 0 || nc as usize > (b.len() - c.p) / 16 {
-                        return Err(fehler(Code::I001, "Chunk-Zahl ungültig"));
+                        return Err(fehler(Code::I001, "chunk count invalid"));
                     }
                     let mut chunks = Vec::with_capacity(nc as usize);
                     for _ in 0..nc {
@@ -546,7 +546,7 @@ impl Index {
             if fmt != Format::Csi {
                 let ni = c.i32()?;
                 if ni < 0 || ni as usize > (b.len() - c.p) / 8 {
-                    return Err(fehler(Code::I001, "lineare Liste ungültig"));
+                    return Err(fehler(Code::I001, "linear index invalid"));
                 }
                 for _ in 0..ni {
                     r.lin.push(c.u64()?);
@@ -653,7 +653,7 @@ struct Cur<'a> {
 impl<'a> Cur<'a> {
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
         if self.p + n > self.b.len() {
-            return Err(fehler(Code::I001, "Index endet zu früh"));
+            return Err(fehler(Code::I001, "index ends too early"));
         }
         let s = &self.b[self.p..self.p + n];
         self.p += n;

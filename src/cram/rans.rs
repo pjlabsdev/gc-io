@@ -21,7 +21,7 @@ struct Inp<'a> {
 impl Inp<'_> {
     #[inline]
     fn byte(&mut self) -> io::Result<u8> {
-        let b = *self.d.get(self.p).ok_or_else(|| kaputt("Daten zu kurz"))?;
+        let b = *self.d.get(self.p).ok_or_else(|| kaputt("data too short"))?;
         self.p += 1;
         Ok(b)
     }
@@ -30,7 +30,7 @@ impl Inp<'_> {
         self.d
             .get(self.p)
             .copied()
-            .ok_or_else(|| kaputt("Daten zu kurz"))
+            .ok_or_else(|| kaputt("data too short"))
     }
     fn u32le(&mut self) -> io::Result<u32> {
         let mut v = 0u32;
@@ -77,7 +77,7 @@ fn read_table(
             rle -= 1;
             j += 1;
             if j > 255 {
-                return Err(kaputt("Symbol über 255"));
+                return Err(kaputt("symbol above 255"));
             }
         } else {
             j = inp.byte()? as u32;
@@ -90,21 +90,21 @@ fn read_table(
 
 pub fn uncompress(d: &[u8]) -> io::Result<Vec<u8>> {
     if d.len() < 9 {
-        return Err(kaputt("Kopf zu kurz"));
+        return Err(kaputt("header too short"));
     }
     let order = d[0];
     let in_sz = u32::from_le_bytes(d[1..5].try_into().unwrap()) as usize;
     let out_sz = u32::from_le_bytes(d[5..9].try_into().unwrap()) as usize;
     if in_sz != d.len() - 9 {
-        return Err(kaputt("Länge passt nicht"));
+        return Err(kaputt("length does not fit"));
     }
     if out_sz >= i32::MAX as usize {
-        return Err(kaputt("Ausgabe zu groß"));
+        return Err(kaputt("output too large"));
     }
     match order {
         0 => o0(&d[9..], out_sz),
         1 => o1(&d[9..], out_sz),
-        _ => Err(kaputt("unbekannte Ordnung")),
+        _ => Err(kaputt("unknown order")),
     }
 }
 
@@ -118,7 +118,7 @@ fn o0(d: &[u8], out_sz: usize) -> io::Result<Vec<u8>> {
         &mut inp,
         |j, f| {
             if x + f > TOTFREQ {
-                return Err(kaputt("Häufigkeiten über 4096"));
+                return Err(kaputt("frequencies above 4096"));
             }
             sym[x as usize..(x + f) as usize].fill(j);
             start[j as usize] = x;
@@ -129,7 +129,7 @@ fn o0(d: &[u8], out_sz: usize) -> io::Result<Vec<u8>> {
         false,
     )?;
     if x < TOTFREQ - 1 {
-        return Err(kaputt("Häufigkeiten unter 4095"));
+        return Err(kaputt("frequencies below 4095"));
     }
     if x != TOTFREQ {
         sym[x as usize] = sym[x as usize - 1];
@@ -138,7 +138,7 @@ fn o0(d: &[u8], out_sz: usize) -> io::Result<Vec<u8>> {
     for s in r.iter_mut() {
         *s = inp.u32le()?;
         if *s < L {
-            return Err(kaputt("Startzustand zu klein"));
+            return Err(kaputt("start state too small"));
         }
     }
     let mut out = vec![0u8; out_sz];
@@ -189,7 +189,7 @@ fn o1(d: &[u8], out_sz: usize) -> io::Result<Vec<u8>> {
                 &mut inp,
                 |j, f| {
                     if x + f > TOTFREQ {
-                        return Err(kaputt("Häufigkeiten über 4096"));
+                        return Err(kaputt("frequencies above 4096"));
                     }
                     for (b, t) in tab[x as usize..(x + f) as usize].iter_mut().enumerate() {
                         *t = pack(j, f, b as u32);
@@ -200,7 +200,7 @@ fn o1(d: &[u8], out_sz: usize) -> io::Result<Vec<u8>> {
                 true,
             )?;
             if x < TOTFREQ - 1 {
-                return Err(kaputt("Häufigkeiten unter 4095"));
+                return Err(kaputt("frequencies below 4095"));
             }
             if x < TOTFREQ {
                 // Wie htslib: letzter Slot gehört zum Vorgänger-Symbol.
@@ -215,7 +215,7 @@ fn o1(d: &[u8], out_sz: usize) -> io::Result<Vec<u8>> {
             rle_i -= 1;
             i += 1;
             if i > 255 {
-                return Err(kaputt("Kontext über 255"));
+                return Err(kaputt("context above 255"));
             }
         } else {
             i = inp.byte()? as u32;
@@ -236,7 +236,7 @@ fn o1(d: &[u8], out_sz: usize) -> io::Result<Vec<u8>> {
     for s in r.iter_mut() {
         *s = inp.u32le()?;
         if *s < L {
-            return Err(kaputt("Startzustand zu klein"));
+            return Err(kaputt("start state too small"));
         }
     }
     let mut out = vec![0u8; out_sz];

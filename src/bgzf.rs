@@ -49,25 +49,25 @@ pub fn read_raw_block<R: Read>(r: &mut R, buf: &mut Vec<u8>) -> io::Result<bool>
         return Ok(false);
     }
     if got < 12 {
-        return Err(fehler(Code::B002, "Datei endet im Blockkopf"));
+        return Err(fehler(Code::B002, "file ends inside a block header"));
     }
     if buf[0] != 0x1f || buf[1] != 0x8b || buf[2] != 8 || buf[3] & 4 == 0 {
         return Err(fehler(
             Code::B001,
-            "keine BGZF-Magie (gzip mit FEXTRA erwartet)",
+            "no BGZF magic (gzip with FEXTRA expected)",
         ));
     }
     let xlen = u16::from_le_bytes([buf[10], buf[11]]) as usize;
     buf.resize(12 + xlen, 0);
-    read_full(r, &mut buf[12..], "Datei endet im Zusatzfeld")?;
+    read_full(r, &mut buf[12..], "file ends inside the extra field")?;
     let bsize = bsize_from_extra(&buf[12..12 + xlen])
-        .ok_or_else(|| fehler(Code::B001, "Zusatzfeld BC fehlt"))?;
+        .ok_or_else(|| fehler(Code::B001, "extra field BC missing"))?;
     if bsize < 12 + xlen + 8 || bsize > MAX_BLOCK {
-        return Err(fehler(Code::B001, format!("Blockgröße {bsize} ungültig")));
+        return Err(fehler(Code::B001, format!("block size {bsize} invalid")));
     }
     let head = buf.len();
     buf.resize(bsize, 0);
-    read_full(r, &mut buf[head..], "Datei endet mitten im Block")?;
+    read_full(r, &mut buf[head..], "file ends inside a block")?;
     Ok(true)
 }
 
@@ -129,7 +129,7 @@ pub fn inflate_block(block: &[u8], out: &mut Vec<u8>, dec: &mut Entpacker) -> io
     let crc = u32::from_le_bytes(block[n - 8..n - 4].try_into().unwrap());
     let isize = u32::from_le_bytes(block[n - 4..].try_into().unwrap()) as usize;
     if isize > MAX_BLOCK {
-        return Err(fehler(Code::B003, format!("ISIZE {isize} zu groß")));
+        return Err(fehler(Code::B003, format!("ISIZE {isize} too large")));
     }
     if let Some(inf) = dec.eigen.as_mut() {
         // Kein Nullen nötig: der Entpacker schreibt genau `isize` Bytes oder meldet einen Fehler.
@@ -140,7 +140,7 @@ pub fn inflate_block(block: &[u8], out: &mut Vec<u8>, dec: &mut Entpacker) -> io
         }
         inf.inflate(cdata, out).map(|_| ()).map_err(|e| {
             out.clear();
-            fehler(Code::B003, format!("Deflate-Daten ungültig ({e:?})"))
+            fehler(Code::B003, format!("deflate data invalid ({e:?})"))
         })?;
     } else {
         out.clear();
@@ -153,12 +153,12 @@ pub fn inflate_block(block: &[u8], out: &mut Vec<u8>, dec: &mut Entpacker) -> io
         if st != Status::StreamEnd || z.total_out() as usize != isize {
             return Err(fehler(
                 Code::B003,
-                format!("Länge {} statt ISIZE {isize}", z.total_out()),
+                format!("length {} instead of ISIZE {isize}", z.total_out()),
             ));
         }
     }
     if crate::crc::crc32(out) != crc {
-        return Err(fehler(Code::B004, "CRC32 falsch"));
+        return Err(fehler(Code::B004, "CRC32 wrong"));
     }
     Ok(())
 }
@@ -181,7 +181,7 @@ pub fn deflate_block(
         .compress(data, &mut out[18..MAX_BLOCK - 8], FlushCompress::Finish)
         .map_err(|e| fehler(Code::B006, e))?;
     if st != Status::StreamEnd {
-        return Err(fehler(Code::B006, "Block passt nicht in 64 KiB"));
+        return Err(fehler(Code::B006, "block does not fit in 64 KiB"));
     }
     let clen = comp.total_out() as usize;
     let total = 18 + clen + 8;
@@ -804,7 +804,7 @@ impl<W: Write + Send + 'static> MtWriter<W> {
                 }
             }
             if !pending.is_empty() {
-                return Err(io::Error::other("BGZF-Schreiber: Blöcke fehlen"));
+                return Err(io::Error::other("BGZF writer: blocks missing"));
             }
             inner.write_all(&EOF_MARKER)?;
             inner.flush()?;
@@ -833,7 +833,7 @@ impl<W: Write + Send + 'static> MtWriter<W> {
                 .lock()
                 .unwrap()
                 .take()
-                .unwrap_or_else(|| io::Error::other("BGZF-Packfäden beendet")));
+                .unwrap_or_else(|| io::Error::other("BGZF compression threads ended")));
         }
         self.seq += 1;
         Ok(())
@@ -862,7 +862,7 @@ impl<W: Write + Send + 'static> MtWriter<W> {
             .take()
             .unwrap()
             .join()
-            .map_err(|_| io::Error::other("BGZF-Schreibfaden abgestürzt"))?
+            .map_err(|_| io::Error::other("BGZF writer thread crashed"))?
     }
 }
 

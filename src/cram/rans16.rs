@@ -34,7 +34,7 @@ pub(crate) fn var_u32(d: &[u8], p: &mut usize) -> u32 {
 }
 
 fn byte(d: &[u8], p: &mut usize) -> io::Result<u8> {
-    let b = *d.get(*p).ok_or_else(|| kaputt("Daten zu kurz"))?;
+    let b = *d.get(*p).ok_or_else(|| kaputt("data too short"))?;
     *p += 1;
     Ok(b)
 }
@@ -53,7 +53,7 @@ fn alphabet(d: &[u8], p: &mut usize) -> io::Result<[bool; 256]> {
             rle -= 1;
             j += 1;
             if j > 255 {
-                return Err(kaputt("Alphabet über 255"));
+                return Err(kaputt("alphabet above 255"));
             }
         } else {
             j = byte(d, p)? as u32;
@@ -95,7 +95,7 @@ fn build(f: &[u32; 256], shift: u32) -> io::Result<Tab> {
             continue;
         }
         if fj > tot - x {
-            return Err(kaputt("Häufigkeiten zu groß"));
+            return Err(kaputt("frequencies too large"));
         }
         for y in 0..fj {
             t[(x + y) as usize] = pk(j as u8, fj, y);
@@ -103,7 +103,7 @@ fn build(f: &[u32; 256], shift: u32) -> io::Result<Tab> {
         x += fj;
     }
     if x != tot {
-        return Err(kaputt("Häufigkeiten ergeben nicht 2^shift"));
+        return Err(kaputt("frequencies do not sum to 2^shift"));
     }
     Ok(t)
 }
@@ -133,14 +133,14 @@ fn adv(r: &mut u32, e: u64, shift: u32) -> u8 {
 
 fn init_states(d: &[u8], p: &mut usize, n: usize) -> io::Result<Vec<u32>> {
     if d.len() < *p + 4 * n {
-        return Err(kaputt("Startzustände fehlen"));
+        return Err(kaputt("start states missing"));
     }
     let mut r = Vec::with_capacity(n);
     for _ in 0..n {
         let v = u32::from_le_bytes(d[*p..*p + 4].try_into().unwrap());
         *p += 4;
         if v < L {
-            return Err(kaputt("Startzustand zu klein"));
+            return Err(kaputt("start state too small"));
         }
         r.push(v);
     }
@@ -176,10 +176,10 @@ fn o0(d: &[u8], out_sz: usize, n: usize) -> io::Result<Vec<u8>> {
 
 fn o1(d: &[u8], out_sz: usize, n: usize) -> io::Result<Vec<u8>> {
     let mut p = 0usize;
-    let first = *d.first().ok_or_else(|| kaputt("Daten zu kurz"))?;
+    let first = *d.first().ok_or_else(|| kaputt("data too short"))?;
     let shift = (first >> 4) as u32;
     if shift != 10 && shift != 12 {
-        return Err(kaputt("Ordnung-1-Verschiebung ungültig"));
+        return Err(kaputt("order-1 shift invalid"));
     }
     p += 1;
     // Häufigkeitstabellen, optional selbst mit O0 gepackt
@@ -188,7 +188,7 @@ fn o1(d: &[u8], out_sz: usize, n: usize) -> io::Result<Vec<u8>> {
         let u = var_u32(d, &mut p) as usize;
         let c = var_u32(d, &mut p) as usize;
         if c > d.len() - p {
-            return Err(kaputt("gepackte Tabelle zu lang"));
+            return Err(kaputt("packed table too long"));
         }
         packed = o0(&d[p..p + c], u, 4)?;
         (&packed[..], 0, Some(p + c))
@@ -278,7 +278,7 @@ pub(crate) fn unpack(
             let bits = 8 / per;
             let m = (1u8 << bits).wrapping_sub(1);
             if out_len.div_ceil(per) > data.len() {
-                return Err(kaputt("PACK-Daten zu kurz"));
+                return Err(kaputt("PACK data too short"));
             }
             // Tabelle je Eingangsbyte: die `per` Ausgabebytes als ein Wort, dann wortweise
             // schreiben (vorher Byte für Byte mit Division, ~13 % der CRAM-Zeit).
@@ -303,7 +303,7 @@ pub(crate) fn unpack(
             }
             Ok(out)
         }
-        _ => Err(kaputt("PACK-Breite ungültig")),
+        _ => Err(kaputt("PACK width invalid")),
     }
 }
 
@@ -316,12 +316,12 @@ fn rle_decode(lit: &[u8], run: &[u8], syms: &[u8], out_len: usize) -> io::Result
     let mut rp = 0usize;
     for &b in lit {
         if out.len() >= out_len {
-            return Err(kaputt("RLE zu lang"));
+            return Err(kaputt("RLE too long"));
         }
         if saved[b as usize] {
             let n = var_u32(run, &mut rp) as usize;
             if out.len() + n >= out_len && n > 0 {
-                return Err(kaputt("RLE zu lang"));
+                return Err(kaputt("RLE too long"));
             }
             out.resize(out.len() + n + 1, b);
         } else {
@@ -335,7 +335,7 @@ fn rle_decode(lit: &[u8], run: &[u8], syms: &[u8], out_len: usize) -> io::Result
 /// PACK-Kopf: Anzahl Symbole und Zuordnung; liefert (map, Symbole je Byte-Teil).
 pub(crate) fn pack_meta(d: &[u8], p: &mut usize) -> io::Result<([u8; 16], u32)> {
     let mut map = [0u8; 16];
-    let k = *d.get(*p).ok_or_else(|| kaputt("PACK-Kopf fehlt"))? as u32;
+    let k = *d.get(*p).ok_or_else(|| kaputt("PACK header missing"))? as u32;
     let k = if k == 0 { 256 } else { k };
     let nsym = match k {
         0..=1 => 0,
@@ -354,19 +354,19 @@ pub(crate) fn pack_meta(d: &[u8], p: &mut usize) -> io::Result<([u8; 16], u32)> 
 }
 
 pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
-    let first = *d.first().ok_or_else(|| kaputt("leer"))?;
+    let first = *d.first().ok_or_else(|| kaputt("empty"))?;
     if first & STRIPE != 0 {
         let mut p = 1usize;
         let ulen = var_u32(d, &mut p) as usize;
         let n = byte(d, &mut p)? as usize;
         if n == 0 {
-            return Err(kaputt("STRIPE ohne Ströme"));
+            return Err(kaputt("STRIPE without streams"));
         }
         let mut clen = Vec::with_capacity(n);
         for _ in 0..n {
             let c = var_u32(d, &mut p) as usize;
             if c == 0 || c > d.len() {
-                return Err(kaputt("STRIPE-Länge ungültig"));
+                return Err(kaputt("STRIPE length invalid"));
             }
             clen.push(c);
         }
@@ -375,10 +375,10 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
             let ul = ulen / n + usize::from(ulen % n > i);
             let s = d
                 .get(p..p + c)
-                .ok_or_else(|| kaputt("STRIPE-Strom abgeschnitten"))?;
+                .ok_or_else(|| kaputt("STRIPE stream truncated"))?;
             let v = uncompress(s, Some(ul))?;
             if v.len() != ul {
-                return Err(kaputt("STRIPE-Länge passt nicht"));
+                return Err(kaputt("STRIPE length does not fit"));
             }
             parts.push(v);
             p += c;
@@ -393,12 +393,12 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
     let order = first & 1;
     let n = if first & X32 != 0 { 32 } else { 4 };
     let osz = if first & NOSZ != 0 {
-        known.ok_or_else(|| kaputt("Länge fehlt"))?
+        known.ok_or_else(|| kaputt("length missing"))?
     } else {
         var_u32(d, &mut p) as usize
     };
     if osz >= i32::MAX as usize {
-        return Err(kaputt("Ausgabe zu groß"));
+        return Err(kaputt("output too large"));
     }
     let mut tmp1_size = osz;
     let mut map = [0u8; 16];
@@ -407,7 +407,7 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
         (map, nsym) = pack_meta(d, &mut p)?;
         let s = var_u32(d, &mut p) as usize;
         if s > tmp1_size {
-            return Err(kaputt("PACK-Länge zu groß"));
+            return Err(kaputt("PACK length too large"));
         }
         tmp1_size = s;
     }
@@ -416,7 +416,7 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
         let u_meta = var_u32(d, &mut p) as usize;
         let rle_len = var_u32(d, &mut p) as usize;
         if rle_len > tmp1_size {
-            return Err(kaputt("RLE-Länge zu groß"));
+            return Err(kaputt("RLE length too large"));
         }
         if u_meta & 1 != 0 {
             let m = (u_meta / 2).min(d.len().saturating_sub(p));
@@ -426,7 +426,7 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
             let c = var_u32(d, &mut p) as usize;
             let s = d
                 .get(p..p + c)
-                .ok_or_else(|| kaputt("RLE-Kopf abgeschnitten"))?;
+                .ok_or_else(|| kaputt("RLE header truncated"))?;
             meta = if n == 32 {
                 o0(s, u_meta / 2, 32)?
             } else {
@@ -441,7 +441,7 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
         Vec::new()
     } else if first & CAT != 0 {
         if tmp1_size > rest.len() || tmp1_size > osz {
-            return Err(kaputt("CAT zu kurz"));
+            return Err(kaputt("CAT too short"));
         }
         rest[..tmp1_size].to_vec()
     } else if order == 1 {
@@ -452,11 +452,11 @@ pub fn uncompress(d: &[u8], known: Option<usize>) -> io::Result<Vec<u8>> {
     let mut cur = tmp1;
     if first & RLE != 0 {
         if meta.is_empty() {
-            return Err(kaputt("RLE-Kopf leer"));
+            return Err(kaputt("RLE header empty"));
         }
         let ns = if meta[0] == 0 { 256 } else { meta[0] as usize };
         if meta.len() < 1 + ns {
-            return Err(kaputt("RLE-Kopf zu kurz"));
+            return Err(kaputt("RLE header too short"));
         }
         cur = rle_decode(&cur, &meta[1 + ns..], &meta[1..1 + ns], osz)?;
     }

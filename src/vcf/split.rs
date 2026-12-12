@@ -439,7 +439,7 @@ pub fn split_line(h: &Header, line: &[u8], out: &mut Vec<Vec<u8>>) -> io::Result
     }
     let f: Vec<&[u8]> = line.split(|&c| c == b'\t').collect();
     if f.len() < 8 {
-        return Err(fehler(Code::V002, "zu wenige Spalten"));
+        return Err(fehler(Code::V002, "too few columns"));
     }
     if f[4] == b"." || !f[4].contains(&b',') {
         return Ok(false);

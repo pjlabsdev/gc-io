@@ -1,0 +1,88 @@
+//! The program: run log genome.log.v1, error codes with their explanation, diagnostic package.
+use std::process::Command;
+
+fn gc() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_gc-io"));
+    c.env("GCIO_NO_UPDATE", "1");
+    c
+}
+
+fn tmp(n: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("gcio_cli_{n}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn run_log_of_a_good_run() {
+    let d = tmp("ok");
+    let vcf = d.join("a.vcf");
+    std::fs::write(&vcf, "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=1000>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nchr1\t5\t.\tA\tC,G\t.\t.\t.\n").unwrap();
+    let pre = d.join("run").to_string_lossy().into_owned();
+    let out = d.join("b.vcf");
+    let o = gc().args(["--log", &pre, "norm", "-m-", "-o"]).arg(&out).arg(&vcf).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let j = std::fs::read_to_string(format!("{pre}.log.jsonl")).unwrap();
+    let ev: Vec<serde_json::Value> = j.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(ev.iter().all(|e| e["schema"] == "genome.log.v1"));
+    assert_eq!(ev[0]["kind"], "header");
+    assert_eq!(ev[0]["inputs"][0]["name"], "a.vcf");
+    // no folder names in the log
+    assert!(!j.contains(&*d.to_string_lossy()), "folder name in the log");
+    let end = ev.iter().find(|e| e["kind"] == "end").unwrap();
+    assert_eq!(end["counts"]["lines"], 1);
+    assert_eq!(end["counts"]["split"], 1);
+    let last = ev.last().unwrap();
+    assert_eq!(last["kind"], "end_run");
+    assert_eq!(last["ok"], true);
+    assert_eq!(last["outputs"][0]["name"], "b.vcf");
+    let txt = std::fs::read_to_string(format!("{pre}.log.txt")).unwrap();
+    assert_eq!(txt.lines().count(), ev.len());
+    // diagnostic package
+    let o = gc().args(["diag", &pre]).output().unwrap();
+    assert!(o.status.success());
+    let tar = std::fs::read(format!("{pre}.diag.tar")).unwrap();
+    assert_eq!(&tar[257..262], b"ustar");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn error_code_in_log_and_message() {
+    let d = tmp("err");
+    let f = d.join("x.vcf.gz");
+    std::fs::write(&f, b"this is not bgzf at all, just text\n").unwrap();
+    let pre = d.join("bad").to_string_lossy().into_owned();
+    let o = gc().args(["--log", &pre, "bgzip", "-d", "-c"]).arg(&f).output().unwrap();
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("GCIO-B001"), "{err}");
+    assert!(err.contains("what to do:"), "{err}");
+    let j = std::fs::read_to_string(format!("{pre}.log.jsonl")).unwrap();
+    let e: serde_json::Value = j.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|e| e["kind"] == "error").unwrap();
+    assert_eq!(e["code"], "GCIO-B001");
+    assert_eq!(e["fix"], gc_io::fehler::Code::B001.info().2);
+    let last: serde_json::Value = serde_json::from_str(j.lines().last().unwrap()).unwrap();
+    assert_eq!(last["ok"], false);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn explain_every_code() {
+    for c in gc_io::fehler::Code::ALLE {
+        let o = gc().args(["explain", c.name()]).output().unwrap();
+        assert!(o.status.success());
+        let t = String::from_utf8_lossy(&o.stdout);
+        assert!(t.starts_with(c.name()) && t.contains(c.info().2), "{t}");
+    }
+    assert!(!gc().args(["explain", "GCIO-X999"]).status().unwrap().success());
+}
+
+#[test]
+fn version_and_usage() {
+    let o = gc().arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), format!("gc-io {}", env!("CARGO_PKG_VERSION")));
+    let o = gc().output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Commands:"));
+}

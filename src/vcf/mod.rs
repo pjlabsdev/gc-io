@@ -67,7 +67,7 @@ impl Src {
                 if got == 0 {
                     return Ok(false);
                 }
-                return Err(fehler(Code::C001, "Datensatz abgeschnitten"));
+                return Err(fehler(Code::C001, "record truncated"));
             }
             got += n;
         }
@@ -123,7 +123,7 @@ impl Reader {
             if magic[3] != 2 {
                 return Err(fehler(
                     Code::C001,
-                    format!("BCF-Version {}.{} nicht unterstützt", magic[3], magic[4]),
+                    format!("BCF version {}.{} not supported", magic[3], magic[4]),
                 ));
             }
             let mut l = [0u8; 4];
@@ -156,11 +156,11 @@ impl Reader {
                         break;
                     }
                 } else {
-                    return Err(fehler(Code::V001, "Datenzeile vor #CHROM"));
+                    return Err(fehler(Code::V001, "data line before #CHROM"));
                 }
                 cur = Vec::new();
                 if src.read_until(b'\n', &mut cur)? == 0 {
-                    return Err(fehler(Code::V001, "Datei endet vor #CHROM"));
+                    return Err(fehler(Code::V001, "file ends before #CHROM"));
                 }
             }
             (Kind::Vcf, Header::parse(&text)?)
@@ -266,7 +266,7 @@ impl Reader {
         if ls < 24 || ls + li > 1 << 30 {
             return Err(fehler(
                 Code::C001,
-                format!("Datensatzlänge {ls}+{li} ungültig"),
+                format!("record length {ls}+{li} invalid"),
             ));
         }
         self.rec.clear();
@@ -613,7 +613,7 @@ pub fn vcf_to_bcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
         drop(job_tx);
         let wr = writer
             .join()
-            .map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+            .map_err(|_| io::Error::other("writer thread crashed"))?;
         if let Some(e) = read_err {
             return Err(e);
         }
@@ -706,7 +706,7 @@ pub fn bcf_to_vcf(r: &mut Reader, w: &mut Writer, threads: usize) -> io::Result<
         drop(job_tx);
         let wr = writer
             .join()
-            .map_err(|_| io::Error::other("Schreibfaden abgestürzt"))?;
+            .map_err(|_| io::Error::other("writer thread crashed"))?;
         if let Some(e) = read_err {
             return Err(e);
         }
@@ -727,7 +727,7 @@ impl IndexedBcf {
         let p = path.as_ref();
         let ip = format!("{}.csi", p.display());
         let index = Index::read(
-            File::open(&ip).map_err(|_| fehler(Code::I001, format!("kein Index {ip}")))?,
+            File::open(&ip).map_err(|_| fehler(Code::I001, format!("no index {ip}")))?,
         )?;
         let header = Reader::open(p, 1)?.header;
         let rd = bgzf::Reader::new(BufReader::with_capacity(1 << 16, File::open(p)?));
@@ -761,7 +761,7 @@ impl IndexedBcf {
                 let ls = u32::from_le_bytes(l[0..4].try_into().unwrap()) as usize;
                 let li = u32::from_le_bytes(l[4..8].try_into().unwrap()) as usize;
                 if ls < 24 || ls + li > 1 << 30 {
-                    return Err(fehler(Code::C001, "Datensatzlänge ungültig"));
+                    return Err(fehler(Code::C001, "record length invalid"));
                 }
                 self.rec.clear();
                 self.rec.extend_from_slice(&l);
@@ -796,7 +796,7 @@ pub fn csi_levels(min_shift: u32, max_len: u64) -> u32 {
 pub fn index_bcf(path: impl AsRef<Path>, threads: usize) -> io::Result<Index> {
     let mut r = Reader::open(path, threads)?;
     if r.kind != Kind::Bcf || !r.compressed {
-        return Err(fehler(Code::I001, "kein BGZF-gepacktes BCF"));
+        return Err(fehler(Code::I001, "BCF not BGZF-compressed"));
     }
     let min_shift = 14;
     let max_len = r.header.contig_len.iter().copied().max().unwrap_or(0);

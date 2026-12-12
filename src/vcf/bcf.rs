@@ -204,14 +204,14 @@ pub fn encode(hdr: &mut Header, line: &[u8], out: &mut Vec<u8>) -> io::Result<()
     let mut cols: Vec<&[u8]> = Vec::with_capacity(10 + hdr.samples.len());
     cols.extend(split(line, b'\t'));
     if cols.len() < 8 {
-        return Err(fehler(Code::V002, format!("nur {} Spalten", cols.len())));
+        return Err(fehler(Code::V002, format!("only {} columns", cols.len())));
     }
-    let chrom = std::str::from_utf8(cols[0]).map_err(|_| fehler(Code::V002, "CHROM kein UTF-8"))?;
+    let chrom = std::str::from_utf8(cols[0]).map_err(|_| fehler(Code::V002, "CHROM not UTF-8"))?;
     let tid = match hdr.contig_id(chrom) {
         Some(t) => t,
         None => hdr.add_contig(chrom),
     };
-    let pos = parse_i32(cols[1]).ok_or_else(|| fehler(Code::V002, "POS keine Zahl"))? - 1;
+    let pos = parse_i32(cols[1]).ok_or_else(|| fehler(Code::V002, "POS not a number"))? - 1;
     let ref_ = cols[3];
     let mut rlen = ref_.len() as i32;
     let qual = if cols[5] == b"." {
@@ -490,7 +490,7 @@ struct Rd<'a> {
 impl<'a> Rd<'a> {
     fn need(&self, n: usize) -> io::Result<()> {
         if self.p + n > self.b.len() {
-            return Err(fehler(Code::C001, "Datensatz abgeschnitten"));
+            return Err(fehler(Code::C001, "record truncated"));
         }
         Ok(())
     }
@@ -518,7 +518,7 @@ impl<'a> Rd<'a> {
         if n == 15 {
             let v = self.typed_int()?;
             if v < 0 {
-                return Err(fehler(Code::C001, "negative Länge"));
+                return Err(fehler(Code::C001, "negative length"));
             }
             n = v as usize;
         }
@@ -527,7 +527,7 @@ impl<'a> Rd<'a> {
     fn typed_int(&mut self) -> io::Result<i32> {
         let (n, ty) = self.size()?;
         if n != 1 {
-            return Err(fehler(Code::C001, "Ganzzahl erwartet"));
+            return Err(fehler(Code::C001, "integer expected"));
         }
         self.int(ty)
     }
@@ -550,7 +550,7 @@ impl<'a> Rd<'a> {
                 }
             }
             BT_INT32 => self.i32()?,
-            _ => return Err(fehler(Code::C001, format!("Typ {ty} ist keine Ganzzahl"))),
+            _ => return Err(fehler(Code::C001, format!("type {ty} is not an integer"))),
         })
     }
 }
@@ -561,7 +561,7 @@ fn type_size(ty: u8) -> io::Result<usize> {
         BT_INT8 | BT_CHAR => 1,
         BT_INT16 => 2,
         BT_INT32 | BT_FLOAT => 4,
-        _ => return Err(fehler(Code::C001, format!("unbekannter Typ {ty}"))),
+        _ => return Err(fehler(Code::C001, format!("unknown type {ty}"))),
     })
 }
 
@@ -749,7 +749,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
         .contigs
         .get(tid as usize)
         .and_then(|x| x.as_deref())
-        .ok_or_else(|| fehler(Code::C002, format!("Contig #{tid} nicht im Kopf")))?;
+        .ok_or_else(|| fehler(Code::C002, format!("contig #{tid} not in the header")))?;
     out.extend_from_slice(name.as_bytes());
     out.push(b'\t');
     push_int(out, pos + 1);
@@ -799,7 +799,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
                 .dict
                 .get(x as usize)
                 .and_then(|x| x.as_deref())
-                .ok_or_else(|| fehler(Code::C002, format!("FILTER #{x} nicht im Kopf")))?;
+                .ok_or_else(|| fehler(Code::C002, format!("FILTER #{x} not in the header")))?;
             out.extend_from_slice(nm.as_bytes());
         }
     }
@@ -813,7 +813,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
             .dict
             .get(k as usize)
             .and_then(|x| x.as_deref())
-            .ok_or_else(|| fehler(Code::C002, format!("INFO #{k} nicht im Kopf")))?;
+            .ok_or_else(|| fehler(Code::C002, format!("INFO #{k} not in the header")))?;
         if i > 0 {
             out.push(b';');
         }
@@ -848,7 +848,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
                 .dict
                 .get(k as usize)
                 .and_then(|x| x.as_deref())
-                .ok_or_else(|| fehler(Code::C002, format!("FORMAT #{k} nicht im Kopf")))?;
+                .ok_or_else(|| fehler(Code::C002, format!("FORMAT #{k} not in the header")))?;
             fields.push((key, n, ty, start, sz));
         }
         out.push(b'\t');
@@ -981,7 +981,7 @@ fn write_vec(r: &mut Rd, n: usize, ty: u8, out: &mut Vec<u8>, sep: u8) -> io::Re
             }
         }
         BT_NULL => {}
-        _ => return Err(fehler(Code::C001, format!("unbekannter Typ {ty}"))),
+        _ => return Err(fehler(Code::C001, format!("unknown type {ty}"))),
     }
     if out.len() == start_len {
         out.push(b'.');
