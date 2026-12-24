@@ -97,8 +97,15 @@ fn read_raw<R: Read>(r: &mut R, out: &mut Vec<u8>) -> io::Result<bool> {
     }
     out.clear();
     out.resize(bs as usize, 0);
-    r.read_exact(out)
-        .map_err(|_| fehler(Code::A001, "record truncated"))?;
+    // Only the bare end of the input means a cut record. A read error of the disk or a damaged
+    // block keeps its own message: "record truncated" hid them all.
+    r.read_exact(out).map_err(|e| {
+        if e.kind() == io::ErrorKind::UnexpectedEof && !e.to_string().starts_with("GCIO-") {
+            fehler(Code::A001, "record truncated")
+        } else {
+            e
+        }
+    })?;
     let l_name = out[8] as usize;
     let n_cigar = u16::from_le_bytes([out[12], out[13]]) as usize;
     let l_seq = i32::from_le_bytes(out[16..20].try_into().unwrap());
@@ -360,6 +367,13 @@ impl<R: Read + Seek> IndexedReader<R> {
             self.rd.seek_virtual(c.beg)?;
             while self.rd.virtual_position() < c.end {
                 if !read_raw(&mut self.rd, &mut self.rec)? {
+                    // cut exactly between two blocks: fewer reads must not pass as all of them
+                    if c.end > self.rd.file_position() << 16 {
+                        return Err(fehler(
+                            Code::B002,
+                            "file ends before the place named by the index",
+                        ));
+                    }
                     break;
                 }
                 let b = Record(&self.rec);
@@ -615,5 +629,80 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.to_string().starts_with("GCIO-B001"), "{e}");
+    }
+
+    /// A file in memory whose reads fail from byte `bad` on.
+    struct Failing(io::Cursor<Vec<u8>>, u64);
+    impl Read for Failing {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let left = self.1.saturating_sub(self.0.position()) as usize;
+            if left == 0 {
+                return Err(io::Error::other("disk gone"));
+            }
+            let n = out.len().min(left);
+            self.0.read(&mut out[..n])
+        }
+    }
+    impl Seek for Failing {
+        fn seek(&mut self, p: io::SeekFrom) -> io::Result<u64> {
+            self.0.seek(p)
+        }
+    }
+
+    #[test]
+    fn read_errors_keep_their_cause() {
+        let h = Header {
+            text: b"@HD\tVN:1.6\tSO:coordinate\n".to_vec(),
+            refs: vec![("chr1".into(), 100_000)],
+        };
+        let mut w = Writer::new(Vec::new(), &h, 1, 6).unwrap();
+        // records of varying content, so that the file has many blocks and records across them
+        let mut x = 1u32;
+        for i in 0..6000 {
+            let s: Vec<u8> = (0..101)
+                .map(|_| {
+                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    b"ACGT"[(x >> 30) as usize]
+                })
+                .collect();
+            w.write_record(&rec(0, i * 10, 0, &[101 << 4], &s)).unwrap();
+        }
+        let bytes = w.finish().unwrap();
+        let p = std::env::temp_dir().join(format!("gcio_cause_{}.bam", std::process::id()));
+        std::fs::write(&p, &bytes).unwrap();
+        let index = || build_index(&p, 0, 1).unwrap();
+        let run = |r: Failing| {
+            let mut n = 0;
+            let mut rd = IndexedReader::with_index(r, index()).unwrap();
+            rd.query(0, 0, 100_000, |_| {
+                n += 1;
+                Ok(())
+            })
+            .map(|_| n)
+            .map_err(|e| e.to_string())
+        };
+        assert_eq!(run(Failing(io::Cursor::new(bytes.clone()), u64::MAX)), Ok(6000));
+        // starts of the blocks
+        let mut at = vec![0usize];
+        while *at.last().unwrap() < bytes.len() {
+            let a = *at.last().unwrap();
+            at.push(a + u16::from_le_bytes([bytes[a + 16], bytes[a + 17]]) as usize + 1);
+        }
+        let mid = at[at.len() / 2];
+        for bad in [mid, mid + 100] {
+            assert_eq!(run(Failing(io::Cursor::new(bytes.clone()), bad as u64)), Err("disk gone".into()));
+        }
+        // cut inside a block, and exactly between two blocks
+        assert!(run(Failing(io::Cursor::new(bytes[..mid + 100].to_vec()), u64::MAX)).unwrap_err().starts_with("GCIO-B002"));
+        for k in 2..at.len() - 2 {
+            let e = run(Failing(io::Cursor::new(bytes[..at[k]].to_vec()), u64::MAX)).unwrap_err();
+            assert!(e.starts_with("GCIO-A001: record truncated") || e.starts_with("GCIO-B002"), "{e}");
+        }
+        // a damaged block
+        let mut broken = bytes.clone();
+        broken[mid + 200] ^= 0xff;
+        let e = run(Failing(io::Cursor::new(broken), u64::MAX)).unwrap_err();
+        assert!(e.starts_with("GCIO-B003") || e.starts_with("GCIO-B004"), "{e}");
+        std::fs::remove_file(&p).unwrap();
     }
 }
