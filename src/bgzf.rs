@@ -248,6 +248,11 @@ impl<R: Read> Reader<R> {
         }
     }
 
+    /// Bytes of the file read so far (after a seek: from its target on).
+    pub(crate) fn file_position(&self) -> u64 {
+        self.file_pos
+    }
+
     /// Lädt den nächsten nicht-leeren Block. `false` am Dateiende.
     fn load(&mut self) -> io::Result<bool> {
         loop {
