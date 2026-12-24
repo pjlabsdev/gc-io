@@ -754,10 +754,19 @@ pub struct MtWriter<W: Write + Send + 'static> {
     writer: Option<JoinHandle<io::Result<W>>>,
     err: Arc<Mutex<Option<io::Error>>>,
     flush_each: bool,
+    block: usize,
 }
 
 impl<W: Write + Send + 'static> MtWriter<W> {
     pub fn new(inner: W, threads: usize, level: u32) -> Self {
+        Self::with_block_size(inner, threads, level, BLOCK_DATA)
+    }
+
+    /// Wie [`MtWriter::new`], aber mit `block` Nutzdaten je Block statt [`BLOCK_DATA`]
+    /// (höchstens 65.495, damit auch Stufe 0 in einen Block passt). Genome 4 schreibt mit
+    /// 65.495 wie noodles-bgzf, damit seine BAMs byte-gleich zu früheren bleiben.
+    pub fn with_block_size(inner: W, threads: usize, level: u32, block: usize) -> Self {
+        assert!((1..=65_495).contains(&block), "BGZF block size {block} out of range");
         let threads = if threads == 0 {
             std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -816,7 +825,7 @@ impl<W: Write + Send + 'static> MtWriter<W> {
             Ok(inner)
         });
         MtWriter {
-            buf: Vec::with_capacity(BLOCK_DATA),
+            buf: Vec::with_capacity(block),
             batch: Vec::new(),
             seq: 0,
             job_tx: Some(job_tx),
@@ -824,6 +833,7 @@ impl<W: Write + Send + 'static> MtWriter<W> {
             writer: Some(writer),
             err,
             flush_each: false,
+            block,
         }
     }
 
@@ -847,7 +857,7 @@ impl<W: Write + Send + 'static> MtWriter<W> {
     /// Schließt den laufenden Block ab.
     pub fn flush_block(&mut self) -> io::Result<()> {
         if !self.buf.is_empty() {
-            let b = std::mem::replace(&mut self.buf, Vec::with_capacity(BLOCK_DATA));
+            let b = std::mem::replace(&mut self.buf, Vec::with_capacity(self.block));
             self.batch.push(b);
             if self.batch.len() >= BATCH_BLOCKS || self.flush_each {
                 self.send_batch()?;
@@ -875,11 +885,11 @@ impl<W: Write + Send + 'static> Write for MtWriter<W> {
     fn write(&mut self, mut data: &[u8]) -> io::Result<usize> {
         let n = data.len();
         while !data.is_empty() {
-            let room = BLOCK_DATA - self.buf.len();
+            let room = self.block - self.buf.len();
             let k = room.min(data.len());
             self.buf.extend_from_slice(&data[..k]);
             data = &data[k..];
-            if self.buf.len() == BLOCK_DATA {
+            if self.buf.len() == self.block {
                 self.flush_block()?;
             }
         }
@@ -1013,5 +1023,29 @@ mod tests {
             .read_to_end(&mut Vec::new())
             .unwrap_err();
         assert!(e.to_string().starts_with("GCIO-B001"), "{e}");
+    }
+
+    /// Eigene Blockgröße: jeder volle Block trägt genau `block` Bytes, der Inhalt bleibt gleich.
+    #[test]
+    fn mt_writer_block_size() {
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        for block in [65_495usize, BLOCK_DATA, 1000] {
+            let mut w = MtWriter::with_block_size(Vec::new(), 3, 6, block);
+            w.write_all(&data).unwrap();
+            let out = w.finish().unwrap();
+            let mut r = Reader::new(&out[..]);
+            let mut back = Vec::new();
+            r.read_to_end(&mut back).unwrap();
+            assert!(back == data, "block {block}");
+            let mut src = &out[..];
+            let mut raw = Vec::new();
+            let mut sizes = Vec::new();
+            while read_raw_block(&mut src, &mut raw).unwrap() {
+                let n = raw.len();
+                sizes.push(u32::from_le_bytes(raw[n - 4..].try_into().unwrap()) as usize);
+            }
+            let full = data.len() / block;
+            assert!(sizes[..full].iter().all(|&x| x == block), "block {block}: {sizes:?}");
+        }
     }
 }

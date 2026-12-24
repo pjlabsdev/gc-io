@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `bgzf::MtWriter::with_block_size`: block payload other than 65,280 bytes (up to 65,495). Genome 4 writes with 65,495 like noodles-bgzf 0.52, so that its BAMs stay byte-identical to earlier ones; test `mt_writer_block_size`.
+
 ## 1.0.0
 
 First release. All numbers in the tables of README, paper and `docs/ablauf.html` come from `gc-io-validate bench` (files under `validation/results/cloud-x86`); the numbers below are the measurements made when each change went in.
