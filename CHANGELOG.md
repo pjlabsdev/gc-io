@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `gc-io index FILE.cram` and `gc_io::cram::crai`: build the CRAI like `samtools index` 1.19, also for slices with reads on several references (`-T REF.fa` when those need the reference). Lines equal to samtools on 8 CRAMs, same time (0.02 s for 64 MB); gzip bytes can differ (zlib-rs). Tests `one_slice_as_samtools`, `multiref_slices_as_samtools`, `written_index_is_gzip_of_the_lines`, `unsorted_multiref_is_refused`; test data `tests/data/cram/multiref.cram`.
+- `gc-io quickcheck` and `gc_io::quickcheck::check`: is a BAM, CRAM, SAM, VCF.gz or BCF complete, like `samtools quickcheck` 1.19 (same messages and exit bits; VCF.gz and BCF pass too). New error code `GCIO-Q001` (type not recognised). Tests in `quickcheck::tests`.
 - `bgzf::MtWriter::with_block_size`: block payload other than 65,280 bytes (up to 65,495). Genome 4 writes with 65,495 like noodles-bgzf 0.52, so that its BAMs stay byte-identical to earlier ones; test `mt_writer_block_size`.
 
 ## 1.0.0

@@ -23,5 +23,6 @@ Every error message of gc-io starts with a stable code, for example `GCIO-B002: 
 | GCIO-R001 | CRAM damaged | File truncated, CRC32 wrong or content contradictory | Create or copy the file again |
 | GCIO-R002 | Reference does not fit the CRAM | The FASTA is another version than the one used for writing (MD5 of a slice differs) | Use the reference the CRAM was written with (compare `@SQ M5` in the header) |
 | GCIO-R003 | CRAM variant not supported | Version or encoding not yet read (for example CRAM 2.x/4.0); all block methods of CRAM 3.0 and 3.1 are read | Report version and method to PJ Labs; until then convert to BAM with another program |
+| GCIO-Q001 | File type not recognised | The file is not BAM, CRAM, SAM, VCF.gz or BCF (for example plain gzip, FASTQ or an empty file) | Check that the right file was given |
 
 Errors outside a file format (missing argument, unknown option, file not found) carry no code; the message names the problem and the program ends with exit code 1. Usage errors end with exit code 2.

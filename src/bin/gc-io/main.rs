@@ -33,6 +33,7 @@ Commands:\n\
   index [-c|-t] [-@ N] FILE                                         index VCF.gz (TBI/CSI), BCF (CSI), BAM (BAI/CSI)\n\
   norm [-f REF.fa] [-m-] [-O v|z|b|u] [-o OUT] [-@ N] FILE          left-align and split variants (like bcftools norm)\n\
   faidx REF.fa                                                      build the FAI index (like samtools faidx)\n\
+  quickcheck [-v] [-q] [-u] FILE...                                 is the file complete (like samtools quickcheck)\n\
   explain CODE                                                      what an error code means and what to do\n\
   diag PREFIX                                                       diagnostic package of a run log\n\
   update [--check]                                                  install the newest release\n\
@@ -122,6 +123,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         "explain" => return cmd_explain(rest),
+        "quickcheck" => return cmd_quickcheck(rest),
         "diag" => {
             return match runlog::diag(rest) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -177,6 +179,61 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `gc-io quickcheck [-v] [-q] [-u] FILE...`: as `samtools quickcheck`, same messages and exit
+/// status bits (2 not opened, 4 not sequence data, 8 header or targets, 16 end-of-file marker
+/// missing). VCF.gz and BCF pass as well (samtools refuses them as not sequence data).
+fn cmd_quickcheck(args: &[String]) -> ExitCode {
+    use gc_io::fehler::Code;
+    let (mut verbose, mut quiet, mut unmapped) = (0usize, false, false);
+    let mut files = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "-v" => verbose += 1,
+            "-vv" => verbose += 2,
+            "-q" => quiet = true,
+            "-u" => unmapped = true,
+            s => files.push(s),
+        }
+    }
+    if files.is_empty() {
+        eprintln!("Usage: gc-io quickcheck [-v] [-q] [-u] <input> [...]");
+        return ExitCode::from(1);
+    }
+    if verbose >= 2 {
+        eprintln!("verbosity set to {verbose}");
+    }
+    let mut ret = 0u8;
+    for f in files {
+        let (bit, msg) = match gc_io::quickcheck::check(f) {
+            Ok(c) if !unmapped && c.targets == 0 && matches!(c.format, gc_io::quickcheck::Format::Bam | gc_io::quickcheck::Format::Cram | gc_io::quickcheck::Format::Sam) => {
+                (8, format!("{f} had no targets in header."))
+            }
+            Ok(_) => {
+                if verbose >= 2 {
+                    eprintln!("{f} is ok");
+                }
+                continue;
+            }
+            Err(e) => match Code::from_message(&e.to_string()) {
+                Some(Code::B002) | Some(Code::R001) if e.to_string().contains("end-of-file") => {
+                    (16, format!("{f} was missing EOF block when one should be present."))
+                }
+                Some(Code::Q001) => (4, format!("{f} was not identified as sequence data.")),
+                Some(_) => (8, format!("{f} caused an error whilst reading its header.")),
+                None => (2, format!("{f} could not be opened for reading.")),
+            },
+        };
+        ret |= bit;
+        if !quiet {
+            eprintln!("{msg}");
+        }
+        if verbose >= 1 {
+            println!("{f}");
+        }
+    }
+    ExitCode::from(ret)
 }
 
 /// `gc-io explain CODE`
@@ -534,9 +591,14 @@ fn cmd_index(args: &[String]) -> io::Result<()> {
     let mut tbi = false;
     let mut csi_flag = false;
     let mut input = None;
+    let mut reference: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-T" | "--reference" => {
+                i += 1;
+                reference = Some(args.get(i).ok_or_else(|| io::Error::other("--reference needs a FASTA"))?.clone());
+            }
             "-t" | "--tbi" => tbi = true,
             "-c" | "--csi" => {
                 tbi = false;
@@ -553,7 +615,9 @@ fn cmd_index(args: &[String]) -> io::Result<()> {
     }
     let input = input.ok_or_else(|| io::Error::other("input missing"))?;
     let path = std::path::Path::new(&input);
-    let kind = if input.ends_with(".bam") {
+    let kind = if input.ends_with(".cram") {
+        ("CRAI", "CRAM, as samtools index")
+    } else if input.ends_with(".bam") {
         if csi_flag { ("CSI", "BAM with -c") } else { ("BAI", "BAM without -c, as samtools index") }
     } else if input.ends_with(".bcf") {
         ("CSI", "BCF is always indexed with CSI, as bcftools index")
@@ -563,7 +627,10 @@ fn cmd_index(args: &[String]) -> io::Result<()> {
         ("CSI", "VCF.gz without -t, as bcftools index")
     };
     runlog::decision("index", "format", kind.0, kind.1, json!({"threads": threads}));
-    if input.ends_with(".bam") {
+    if input.ends_with(".cram") {
+        let out = gc_io::cram::crai::build(path, reference.as_deref().map(std::path::Path::new))?;
+        runlog::output(&out.to_string_lossy());
+    } else if input.ends_with(".bam") {
         let idx = gc_io::bam::build_index(path, if csi_flag { 14 } else { 0 }, threads)?;
         let out = format!("{input}.{}", if csi_flag { "csi" } else { "bai" });
         let tmp = format!("{out}.tmp");

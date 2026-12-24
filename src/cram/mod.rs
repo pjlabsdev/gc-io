@@ -5,6 +5,7 @@
 //! damit alles, was mit [`crate::bam`] arbeitet, auch CRAM lesen kann.
 
 mod arith;
+pub mod crai;
 mod codec;
 mod fqz;
 mod md5;

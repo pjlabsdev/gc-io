@@ -1,6 +1,6 @@
 # gc-io manual
 
-gc-io reads and writes the file formats of genome analysis: BGZF, BAM, CRAM, SAM text, VCF, VCF.gz, BCF, TBI, CSI, BAI, FASTA and FAI. It is one program and one Rust library. Every output is byte-identical to htslib 1.19 (samtools, bcftools, bgzip, tabix 1.19); the measurements are in [validate.md](validate.md).
+gc-io reads and writes the file formats of genome analysis: BGZF, BAM, CRAM, SAM text, VCF, VCF.gz, BCF, TBI, CSI, BAI, CRAI, FASTA and FAI. It is one program and one Rust library. Every output is byte-identical to htslib 1.19 (samtools, bcftools, bgzip, tabix 1.19); the measurements are in [validate.md](validate.md).
 
 ## Commands
 
@@ -12,6 +12,7 @@ gc-io reads and writes the file formats of genome analysis: BGZF, BAM, CRAM, SAM
 | `gc-io index` | `bcftools index`, `samtools index` | [index-command.md](index-command.md) |
 | `gc-io norm` | `bcftools norm` | [norm.md](norm.md) |
 | `gc-io faidx` | `samtools faidx` | [faidx.md](faidx.md) |
+| `gc-io quickcheck` | `samtools quickcheck` | [quickcheck.md](quickcheck.md) |
 | `gc-io explain` | | [explain.md](explain.md) |
 | `gc-io diag` | | [diag.md](diag.md) |
 | `gc-io update` | | [update.md](update.md) |

@@ -25,6 +25,7 @@ pub const PAGES: &[(&str, &str)] = &[
     ("index-command", include_str!("../../../docs/manual/index-command.md")),
     ("norm", include_str!("../../../docs/manual/norm.md")),
     ("faidx", include_str!("../../../docs/manual/faidx.md")),
+    ("quickcheck", include_str!("../../../docs/manual/quickcheck.md")),
     ("library", include_str!("../../../docs/manual/library.md")),
     ("log", include_str!("../../../docs/manual/log.md")),
     ("diag", include_str!("../../../docs/manual/diag.md")),

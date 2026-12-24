@@ -11,7 +11,8 @@ gc-io = { git = "https://github.com/pjlabsdev/gc-io", tag = "v1.0.0" }
 |---|---|
 | `gc_io::bgzf` | `Reader`, `MtReader` (threads), `Writer`, `MtWriter`; virtual offsets like htslib `bgzf_tell` |
 | `gc_io::bam` | raw BAM records (bytes from refID on, field access without decoding), `Reader`, `IndexedReader::query`, `to_sam`, `build_index` (BAI/CSI) |
-| `gc_io::cram` | CRAM 3.0 and 3.1 reader (`MtReader`), records as BAM bytes |
+| `gc_io::cram` | CRAM 3.0 and 3.1 reader (`MtReader`), records as BAM bytes; `cram::crai::{entries, write, build}` builds the CRAI like `samtools index` |
+| `gc_io::quickcheck` | `check(path)`: is a BAM, CRAM, SAM, VCF.gz or BCF complete (header readable, end-of-file marker present), like `samtools quickcheck`; errors B002, R001, Q001 |
 | `gc_io::vcf` | VCF, VCF.gz and BCF `Reader` and `Writer` (`OutFmt::V/Z/B/U`), `IndexedBcf`, `index_bcf`, `norm` |
 | `gc_io::index` | TBI, CSI and BAI: build, read, query; `index::tabix` for text formats |
 | `gc_io::fasta` | FASTA with FAI |

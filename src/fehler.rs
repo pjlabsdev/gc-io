@@ -48,10 +48,12 @@ pub enum Code {
     R002,
     /// CRAM: Version, Kodierung oder Blockmethode noch nicht unterstützt.
     R003,
+    /// Quickcheck: file type not recognised (not BAM, CRAM, SAM, VCF.gz or BCF).
+    Q001,
 }
 
 impl Code {
-    pub const ALLE: [Code; 19] = [
+    pub const ALLE: [Code; 20] = [
         Code::B001,
         Code::B002,
         Code::B003,
@@ -71,6 +73,7 @@ impl Code {
         Code::R001,
         Code::R002,
         Code::R003,
+        Code::Q001,
     ];
 
     pub fn name(self) -> &'static str {
@@ -94,6 +97,7 @@ impl Code {
             Code::R001 => "GCIO-R001",
             Code::R002 => "GCIO-R002",
             Code::R003 => "GCIO-R003",
+            Code::Q001 => "GCIO-Q001",
         }
     }
 
@@ -119,6 +123,7 @@ impl Code {
             Code::R001 => ("CRAM damaged", "File truncated, CRC32 wrong or content contradictory", "Create or copy the file again"),
             Code::R002 => ("Reference does not fit the CRAM", "The FASTA is another version than the one used for writing (MD5 of a slice differs)", "Use the reference the CRAM was written with (compare `@SQ M5` in the header)"),
             Code::R003 => ("CRAM variant not supported", "Version or encoding not yet read (for example CRAM 2.x/4.0); all block methods of CRAM 3.0 and 3.1 are read", "Report version and method to PJ Labs; until then convert to BAM with another program"),
+            Code::Q001 => ("File type not recognised", "The file is not BAM, CRAM, SAM, VCF.gz or BCF (for example plain gzip, FASTQ or an empty file)", "Check that the right file was given"),
         }
     }
 
