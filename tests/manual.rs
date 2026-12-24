@@ -57,7 +57,7 @@ fn every_command_has_a_page() {
     let a = main.find("\"bgzip\" | \"tabix\"").expect("command list in main.rs");
     let line = &main[a..a + main[a..].find('\n').unwrap()];
     let mut cmds: Vec<String> = line.split('"').skip(1).step_by(2).map(|s| s.to_string()).collect();
-    cmds.extend(["mcp", "update", "explain", "diag"].map(String::from));
+    cmds.extend(["mcp", "update", "explain", "diag", "quickcheck"].map(String::from));
     assert!(cmds.len() >= 10, "{cmds:?}");
     let index = read("docs/manual/README.md");
     for c in &cmds {

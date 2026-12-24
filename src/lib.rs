@@ -16,6 +16,7 @@ pub mod fasta;
 pub mod fehler;
 pub mod index;
 pub mod inflate;
+pub mod quickcheck;
 pub mod vcf;
 
 /// Version der Bibliothek.
