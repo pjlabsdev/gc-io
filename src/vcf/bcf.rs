@@ -542,43 +542,68 @@ struct Rd<'a> {
     p: usize,
 }
 
+#[cold]
+#[inline(never)]
+fn abgeschnitten() -> io::Error {
+    fehler(Code::C001, "record truncated")
+}
+
+#[cold]
+#[inline(never)]
+fn kein_int(ty: u8) -> io::Error {
+    fehler(Code::C001, format!("type {ty} is not an integer"))
+}
+
 impl<'a> Rd<'a> {
+    // The readers run for every field of every record; inline and with the error paths out of
+    // line they cost a third less (BCF to VCF HG002, 1 thread).
+    #[inline]
     fn need(&self, n: usize) -> io::Result<()> {
         if self.p + n > self.b.len() {
-            return Err(fehler(Code::C001, "record truncated"));
+            return Err(abgeschnitten());
         }
         Ok(())
     }
+    #[inline]
     fn u8(&mut self) -> io::Result<u8> {
         self.need(1)?;
         self.p += 1;
         Ok(self.b[self.p - 1])
     }
+    #[inline]
     fn bytes(&mut self, n: usize) -> io::Result<&'a [u8]> {
         self.need(n)?;
         self.p += n;
         Ok(&self.b[self.p - n..self.p])
     }
+    #[inline]
     fn i32(&mut self) -> io::Result<i32> {
         Ok(i32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
+    #[inline]
     fn u32(&mut self) -> io::Result<u32> {
         Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
     /// Typbeschreibung → (Anzahl, Typ)
+    #[inline]
     fn size(&mut self) -> io::Result<(usize, u8)> {
         let d = self.u8()?;
         let ty = d & 0xf;
-        let mut n = (d >> 4) as usize;
+        let n = (d >> 4) as usize;
         if n == 15 {
-            let v = self.typed_int()?;
-            if v < 0 {
-                return Err(fehler(Code::C001, "negative length"));
-            }
-            n = v as usize;
+            return self.long_size(ty);
         }
         Ok((n, ty))
     }
+    #[inline(never)]
+    fn long_size(&mut self, ty: u8) -> io::Result<(usize, u8)> {
+        let v = self.typed_int()?;
+        if v < 0 {
+            return Err(fehler(Code::C001, "negative length"));
+        }
+        Ok((v as usize, ty))
+    }
+    #[inline]
     fn typed_int(&mut self) -> io::Result<i32> {
         let (n, ty) = self.size()?;
         if n != 1 {
@@ -586,6 +611,7 @@ impl<'a> Rd<'a> {
         }
         self.int(ty)
     }
+    #[inline]
     fn int(&mut self, ty: u8) -> io::Result<i32> {
         Ok(match ty {
             BT_INT8 => {
@@ -605,18 +631,25 @@ impl<'a> Rd<'a> {
                 }
             }
             BT_INT32 => self.i32()?,
-            _ => return Err(fehler(Code::C001, format!("type {ty} is not an integer"))),
+            _ => return Err(kein_int(ty)),
         })
     }
 }
 
+#[cold]
+#[inline(never)]
+fn typ_unbekannt(ty: u8) -> io::Error {
+    fehler(Code::C001, format!("unknown type {ty}"))
+}
+
+#[inline]
 fn type_size(ty: u8) -> io::Result<usize> {
     Ok(match ty {
         BT_NULL => 0,
         BT_INT8 | BT_CHAR => 1,
         BT_INT16 => 2,
         BT_INT32 | BT_FLOAT => 4,
-        _ => return Err(fehler(Code::C001, format!("unknown type {ty}"))),
+        _ => return Err(typ_unbekannt(ty)),
     })
 }
 
@@ -975,7 +1008,7 @@ pub fn decode(hdr: &Header, shared: &[u8], indiv: &[u8], out: &mut Vec<u8>) -> i
 }
 
 fn strip_nul(s: &[u8]) -> &[u8] {
-    match s.iter().position(|&c| c == 0) {
+    match memchr::memchr(0, s) {
         Some(p) => &s[..p],
         None => s,
     }

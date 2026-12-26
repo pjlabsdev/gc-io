@@ -102,6 +102,27 @@ pub enum Number {
     Var,
 }
 
+/// Definitions by their dictionary index: a plain array, because BCF decoding looks one up for
+/// every INFO field of every record (a hash map cost 8 % of BCF to VCF on HG002).
+#[derive(Clone, Debug, Default)]
+pub struct IdxMap(Vec<Option<Def>>);
+
+impl IdxMap {
+    #[inline]
+    pub fn get(&self, k: &usize) -> Option<&Def> {
+        self.0.get(*k).and_then(|d| d.as_ref())
+    }
+    pub fn insert(&mut self, k: usize, d: Def) {
+        if self.0.len() <= k {
+            self.0.resize(k + 1, None);
+        }
+        self.0[k] = Some(d);
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Def {
     pub ty: Type,
@@ -125,8 +146,8 @@ pub struct Header {
     /// Kontiglängen nach Index (0 = unbekannt).
     pub contig_len: Vec<u64>,
     /// Index im Wörterbuch → Info/Format-Typ für schnellen Zugriff.
-    pub info_by_idx: HashMap<usize, Def>,
-    pub format_by_idx: HashMap<usize, Def>,
+    pub info_by_idx: IdxMap,
+    pub format_by_idx: IdxMap,
 }
 
 fn parse_structured(s: &str) -> Option<Vec<(String, String)>> {

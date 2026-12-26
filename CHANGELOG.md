@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- BCF to VCF with 1 thread 25 % faster (HG002 4.85 s to 3.64 s, bcftools 1.19 3.55 s; 1000 Genomes chr22 18.9 s, bcftools 31.6 s): `memchr` finds the end of strings, the BCF field readers are inlined with their error paths out of line, INFO definitions are looked up in an array instead of a hash map. Output byte-identical (HG002, chr22, both BCF variants); no switch, the code takes the same paths.
 - CRAM region queries: `gc-io view x.cram REGION` and `gc_io::cram::query::IndexedReader`, with the CRAI. Output byte-identical to `samtools view` 1.19 on 10 regions of a 64 MB 1000 Genomes CRAM and on a multi-reference CRAM; a region of 100 kb takes 0.047 s (samtools 0.058 s), the whole chromosome 1.88 s (2.10 s). Tests `regions_as_samtools`, `crai_round_trip`.
 - `gc-io view FILE REGION…`: regions may follow the input as with samtools and bcftools. Before, a second name was taken as the input and the call failed with "No such file or directory".
 - BAM read errors keep their cause. While reading the body of a record, every error became `GCIO-A001: record truncated`, also a read error of the disk or a wrong checksum. `bam::IndexedReader::query` now also stops with `GCIO-B002` when the file ends before the place named by the index; a BAM cut exactly between two blocks gave fewer reads without a word. Test `read_errors_keep_their_cause`.
