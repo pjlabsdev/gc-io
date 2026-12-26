@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CRAM region queries: `gc-io view x.cram REGION` and `gc_io::cram::query::IndexedReader`, with the CRAI. Output byte-identical to `samtools view` 1.19 on 10 regions of a 64 MB 1000 Genomes CRAM and on a multi-reference CRAM; a region of 100 kb takes 0.047 s (samtools 0.058 s), the whole chromosome 1.88 s (2.10 s). Tests `regions_as_samtools`, `crai_round_trip`.
+- `gc-io view FILE REGION…`: regions may follow the input as with samtools and bcftools. Before, a second name was taken as the input and the call failed with "No such file or directory".
 - BAM read errors keep their cause. While reading the body of a record, every error became `GCIO-A001: record truncated`, also a read error of the disk or a wrong checksum. `bam::IndexedReader::query` now also stops with `GCIO-B002` when the file ends before the place named by the index; a BAM cut exactly between two blocks gave fewer reads without a word. Test `read_errors_keep_their_cause`.
 - `gc-io index FILE.cram` and `gc_io::cram::crai`: build the CRAI like `samtools index` 1.19, also for slices with reads on several references (`-T REF.fa` when those need the reference). Lines equal to samtools on 8 CRAMs, same time (0.02 s for 64 MB); gzip bytes can differ (zlib-rs). Tests `one_slice_as_samtools`, `multiref_slices_as_samtools`, `written_index_is_gzip_of_the_lines`, `unsorted_multiref_is_refused`; test data `tests/data/cram/multiref.cram`.
 - `gc-io quickcheck` and `gc_io::quickcheck::check`: is a BAM, CRAM, SAM, VCF.gz or BCF complete, like `samtools quickcheck` 1.19 (same messages and exit bits; VCF.gz and BCF pass too). New error code `GCIO-Q001` (type not recognised). Tests in `quickcheck::tests`.
