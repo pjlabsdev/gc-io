@@ -104,3 +104,27 @@ fn cram_index_and_positional_regions() {
     let o = gc().arg("quickcheck").arg(&c).output().unwrap();
     assert!(o.status.success());
 }
+
+/// An unknown option or an option without its value is a usage error (exit 2) that names the
+/// option; before, `view -i EXPR` reported a missing file and `view x.vcf -o` panicked.
+#[test]
+fn bad_options_are_usage_errors() {
+    let vcf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/cram/multiref.cram");
+    for (args, want) in [
+        (vec!["view", "-i", "INFO/AF>0.01", vcf], "view: unknown option -i"),
+        (vec!["view", vcf, "-o"], "option -o needs a value"),
+        (vec!["view", "-O", "x", vcf], "-O takes v, z, b or u"),
+        (vec!["bgzip", "-@", "x", "-c", vcf], "option -@ needs a number"),
+        (vec!["norm", "-q", vcf], "norm: unknown option -q"),
+        (vec!["tabix", "-p", "foo", vcf], "unknown preset `foo`"),
+        (vec!["index", "--bogus", vcf], "index: unknown option --bogus"),
+    ] {
+        let o = gc().args(&args).output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {e}");
+        assert!(e.contains(want), "{args:?}: {e}");
+    }
+    // GCIO_ARGS=0: the old lenient reading, the unknown option is taken as the input
+    let o = gc().env("GCIO_ARGS", "0").args(["view", "-i", "x", vcf]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+}

@@ -25,4 +25,4 @@ Every error message of gc-io starts with a stable code, for example `GCIO-B002: 
 | GCIO-R003 | CRAM variant not supported | Version or encoding not yet read (for example CRAM 2.x/4.0); all block methods of CRAM 3.0 and 3.1 are read | Report version and method to PJ Labs; until then convert to BAM with another program |
 | GCIO-Q001 | File type not recognised | The file is not BAM, CRAM, SAM, VCF.gz or BCF (for example plain gzip, FASTQ or an empty file) | Check that the right file was given |
 
-Errors outside a file format (missing argument, unknown option, file not found) carry no code; the message names the problem and the program ends with exit code 1. Usage errors end with exit code 2.
+Errors outside a file format carry no code. A usage error (unknown option, option without its value, a number or `-O` type that cannot be read, unknown tabix preset) names the option and ends with exit code 2; any other error without a code (file not found, input missing) names the problem and ends with exit code 1.

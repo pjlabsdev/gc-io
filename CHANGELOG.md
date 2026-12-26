@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Options are checked: an unknown option (`view -i EXPR`, which gc-io does not have yet), an option without its value (`view x.vcf -o`), a number that cannot be read (`bgzip -@ x`), an unknown `-O` type or tabix preset now stop with a usage error that names the option and exit code 2. Before, the unknown option was taken as a file or region ("No such file or directory"), a missing value panicked, `-O x` wrote VCF and `bgzip -@ x` ran on one thread. Valid command lines read exactly as before. Switch `GCIO_ARGS=0`; test `bad_options_are_usage_errors`.
 - BCF to VCF with 1 thread 25 % faster (HG002 4.85 s to 3.64 s, bcftools 1.19 3.55 s; 1000 Genomes chr22 18.9 s, bcftools 31.6 s): `memchr` finds the end of strings, the BCF field readers are inlined with their error paths out of line, INFO definitions are looked up in an array instead of a hash map. Output byte-identical (HG002, chr22, both BCF variants); no switch, the code takes the same paths.
 - CRAM region queries: `gc-io view x.cram REGION` and `gc_io::cram::query::IndexedReader`, with the CRAI. Output byte-identical to `samtools view` 1.19 on 10 regions of a 64 MB 1000 Genomes CRAM and on a multi-reference CRAM; a region of 100 kb takes 0.047 s (samtools 0.058 s), the whole chromosome 1.88 s (2.10 s). Tests `regions_as_samtools`, `crai_round_trip`.
 - `gc-io view FILE REGION…`: regions may follow the input as with samtools and bcftools. Before, a second name was taken as the input and the call failed with "No such file or directory".

@@ -1,5 +1,6 @@
 //! Command line of gc-io: bgzip, tabix, view, index, norm, faidx, plus mcp, update, diag, explain.
 
+mod args;
 mod mcp;
 mod runlog;
 mod update;
@@ -162,6 +163,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
+            let usage = e.kind() == io::ErrorKind::InvalidInput && args::strict();
             let mut m = e.to_string();
             if e.kind() == io::ErrorKind::NotFound {
                 // name the file: the system message alone does not say which one
@@ -176,7 +178,11 @@ fn main() -> ExitCode {
             if let Some(c) = gc_io::fehler::Code::from_message(&m) {
                 eprintln!("  what to do: {} (gc-io explain {})", c.info().2, c.name());
             }
-            ExitCode::FAILURE
+            if usage {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -258,14 +264,9 @@ fn cmd_bgzip(args: &[String]) -> io::Result<()> {
         match args[i].as_str() {
             "-d" | "--decompress" => decompress = true,
             "-c" | "--stdout" => stdout = true,
-            "-@" | "--threads" => {
-                i += 1;
-                threads = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(1);
-            }
-            "-l" | "--compress-level" => {
-                i += 1;
-                level = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(6);
-            }
+            "-@" | "--threads" => threads = args::number(args, &mut i, "-@", Some(1))?,
+            "-l" | "--compress-level" => level = args::number(args, &mut i, "-l", Some(6))?,
+            s if args::is_option(s) => return Err(args::unknown("bgzip", s)),
             s => input = Some(s.to_string()),
         }
         i += 1;
@@ -340,24 +341,19 @@ fn cmd_tabix(args: &[String]) -> io::Result<()> {
     while i < args.len() {
         match args[i].as_str() {
             "-p" | "--preset" => {
-                i += 1;
-                conf = Some(
-                    Conf::preset(&args[i]).ok_or_else(|| io::Error::other("unknown preset"))?,
-                );
+                let v = args::value(args, &mut i, "-p")?;
+                conf = Some(Conf::preset(v).ok_or_else(|| args::usage_error(format!("unknown preset `{v}` (gff, bed, sam, vcf)")))?);
             }
             "-C" | "--csi" => csi = true,
             "-m" | "--min-shift" => {
-                i += 1;
-                min_shift = args[i].parse().map_err(io::Error::other)?;
+                min_shift = args::number(args, &mut i, "-m", None)?;
                 csi = true;
             }
-            "-@" | "--threads" => {
-                i += 1;
-                threads = args[i].parse().map_err(io::Error::other)?;
-            }
+            "-@" | "--threads" => threads = args::number(args, &mut i, "-@", None)?,
             "-h" | "--print-header" => print_header = true,
             "-H" | "--only-header" => only_header = true,
             "-f" | "--force" => {}
+            s if args::is_option(s) => return Err(args::unknown("tabix", s)),
             s => pos.push(s.to_string()),
         }
         i += 1;
@@ -414,43 +410,17 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-T" | "--reference" => {
-                i += 1;
-                reference = Some(args[i].clone());
-            }
-            "-O" | "--output-type" => {
-                i += 1;
-                fmt = match args[i].chars().next() {
-                    Some('z') => OutFmt::Z,
-                    Some('b') => OutFmt::B,
-                    Some('u') => OutFmt::U,
-                    _ => OutFmt::V,
-                };
-            }
-            s if s.starts_with("-O") && s.len() == 3 => {
-                fmt = match &s[2..] {
-                    "z" => OutFmt::Z,
-                    "b" => OutFmt::B,
-                    "u" => OutFmt::U,
-                    _ => OutFmt::V,
-                };
-            }
-            "-o" | "--output" => {
-                i += 1;
-                out_path = Some(args[i].clone());
-            }
-            "-@" | "--threads" => {
-                i += 1;
-                threads = args[i].parse().map_err(io::Error::other)?;
-            }
-            "-r" | "--regions" => {
-                i += 1;
-                regions.extend(args[i].split(',').map(str::to_string));
-            }
+            "-T" | "--reference" => reference = Some(args::value(args, &mut i, "-T")?.to_string()),
+            "-O" | "--output-type" => fmt = args::out_fmt(args::value(args, &mut i, "-O")?)?,
+            s if s.starts_with("-O") && (s.len() == 3 || s.len() > 3 && args::strict()) => fmt = args::out_fmt(&s[2..])?,
+            "-o" | "--output" => out_path = Some(args::value(args, &mut i, "-o")?.to_string()),
+            "-@" | "--threads" => threads = args::number(args, &mut i, "-@", None)?,
+            "-r" | "--regions" => regions.extend(args::value(args, &mut i, "-r")?.split(',').map(str::to_string)),
             "-h" | "--header-only" => header_only = true,
             "-H" | "--no-header" => no_header = true,
             "--no-version" => {}
             // as samtools/bcftools view: the first name is the input, further ones are regions
+            s if args::is_option(s) => return Err(args::unknown("view", s)),
             s if input.is_none() => input = Some(s.to_string()),
             s => regions.push(s.to_string()),
         }
@@ -598,20 +568,15 @@ fn cmd_index(args: &[String]) -> io::Result<()> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-T" | "--reference" => {
-                i += 1;
-                reference = Some(args.get(i).ok_or_else(|| io::Error::other("--reference needs a FASTA"))?.clone());
-            }
+            "-T" | "--reference" => reference = Some(args::value(args, &mut i, "-T")?.to_string()),
             "-t" | "--tbi" => tbi = true,
             "-c" | "--csi" => {
                 tbi = false;
                 csi_flag = true;
             }
             "-f" | "--force" => {}
-            "-@" | "--threads" => {
-                i += 1;
-                threads = args[i].parse().map_err(io::Error::other)?;
-            }
+            "-@" | "--threads" => threads = args::number(args, &mut i, "-@", None)?,
+            s if args::is_option(s) => return Err(args::unknown("index", s)),
             s => input = Some(s.to_string()),
         }
         i += 1;
@@ -884,39 +849,16 @@ fn cmd_norm(args: &[String]) -> io::Result<()> {
                             "-m {x} is not supported yet (only -m- to split)"
                         )))
                     }
-                    None => return Err(io::Error::other("-m needs a value")),
+                    None => return Err(args::usage_error("option -m needs a value")),
                 }
             }
-            "-f" | "--fasta-ref" => {
-                i += 1;
-                fasta = Some(args[i].clone());
-            }
-            s if s.starts_with("-O") && s.len() == 3 => {
-                fmt = match &s[2..] {
-                    "z" => OutFmt::Z,
-                    "b" => OutFmt::B,
-                    "u" => OutFmt::U,
-                    _ => OutFmt::V,
-                };
-            }
-            "-O" | "--output-type" => {
-                i += 1;
-                fmt = match args[i].chars().next() {
-                    Some('z') => OutFmt::Z,
-                    Some('b') => OutFmt::B,
-                    Some('u') => OutFmt::U,
-                    _ => OutFmt::V,
-                };
-            }
-            "-o" | "--output" => {
-                i += 1;
-                out_path = Some(args[i].clone());
-            }
-            "-@" | "--threads" => {
-                i += 1;
-                threads = args[i].parse().map_err(io::Error::other)?;
-            }
+            "-f" | "--fasta-ref" => fasta = Some(args::value(args, &mut i, "-f")?.to_string()),
+            s if s.starts_with("-O") && (s.len() == 3 || s.len() > 3 && args::strict()) => fmt = args::out_fmt(&s[2..])?,
+            "-O" | "--output-type" => fmt = args::out_fmt(args::value(args, &mut i, "-O")?)?,
+            "-o" | "--output" => out_path = Some(args::value(args, &mut i, "-o")?.to_string()),
+            "-@" | "--threads" => threads = args::number(args, &mut i, "-@", None)?,
             "--no-version" => {}
+            s if args::is_option(s) => return Err(args::unknown("norm", s)),
             s => input = Some(s.to_string()),
         }
         i += 1;

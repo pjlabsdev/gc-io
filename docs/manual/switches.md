@@ -9,6 +9,7 @@ Every change that made gc-io faster has an environment variable that brings back
 | `GCIO_DURCHREICHEN` | 1 | `norm` takes every line the full way (BCF encode and decode) instead of passing lines already in htslib form through |
 | `GCIO_FMT_G` | 1 | `%g` numbers with Rust formatting instead of exact integer rounding |
 | `GCIO_GT_FAST` | 1 | VCF to BCF: lines whose only FORMAT field is GT with one-digit alleles (phased or not, such as `1/1`) take the general way instead of the one-pass encoder |
+| `GCIO_ARGS` | 1 | options are read leniently as before: an unknown option counts as a file or region, a bad number falls back to the default, an unknown `-O` letter writes VCF (this one is a correctness switch, not a speed switch) |
 | `GCIO_MALLOC` | 1 | the program leaves the glibc thresholds for large blocks as they are (Linux) |
 
 Other variables:
