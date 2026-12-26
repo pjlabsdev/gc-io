@@ -86,3 +86,21 @@ fn version_and_usage() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("Commands:"));
 }
+
+/// `gc-io index x.cram` then `gc-io view x.cram REGION…` (regions after the input, as with
+/// samtools); before, the region was taken as the input file.
+#[test]
+fn cram_index_and_positional_regions() {
+    let d = tmp("cramreg");
+    let c = d.join("m.cram");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/cram/multiref.cram"), &c).unwrap();
+    let o = gc().arg("index").arg(&c).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(d.join("m.cram.crai").is_file());
+    let o = gc().args(["view", "-H"]).arg(&c).args(["c2:1100-1200", "c1:4000-5000"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let names: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.split('\t').next().unwrap().to_string()).collect();
+    assert_eq!(names, ["r2_9", "r2_10", "r2_11", "r2_12"]);
+    let o = gc().arg("quickcheck").arg(&c).output().unwrap();
+    assert!(o.status.success());
+}

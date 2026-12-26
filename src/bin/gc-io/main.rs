@@ -450,7 +450,9 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
             "-h" | "--header-only" => header_only = true,
             "-H" | "--no-header" => no_header = true,
             "--no-version" => {}
-            s => input = Some(s.to_string()),
+            // as samtools/bcftools view: the first name is the input, further ones are regions
+            s if input.is_none() => input = Some(s.to_string()),
+            s => regions.push(s.to_string()),
         }
         i += 1;
     }
@@ -481,6 +483,7 @@ fn cmd_view(args: &[String]) -> io::Result<()> {
             reference.as_deref(),
             sink,
             rd_threads,
+            &regions,
             header_only,
             no_header,
         );
@@ -794,11 +797,31 @@ fn view_cram(
     reference: Option<&str>,
     mut out: Box<dyn Write + Send>,
     threads: usize,
+    regions: &[String],
     header_only: bool,
     no_header: bool,
 ) -> io::Result<()> {
     use gc_io::{bam, cram};
     use std::sync::Arc;
+    if !regions.is_empty() && !header_only {
+        let mut r = cram::query::IndexedReader::open(input, reference.map(std::path::Path::new))?;
+        if !no_header {
+            out.write_all(&r.header().text)?;
+        }
+        let h = r.header().clone();
+        let mut line = Vec::new();
+        for reg in regions {
+            let (name, beg, end) = gc_io::index::tabix::parse_region(reg)?;
+            let Some(tid) = h.ref_id(&name) else { continue };
+            r.query(tid, beg, end, |b| {
+                line.clear();
+                bam::to_sam(&h, b, &mut line);
+                line.push(b'\n');
+                out.write_all(&line)
+            })?;
+        }
+        return out.flush();
+    }
     // SAM-Text entsteht in den Arbeitsfäden; hier wird nur geschrieben.
     let post: cram::Post = Arc::new(|h: &bam::Header, recs: &[u8], out: &mut Vec<u8>| {
         let mut p = 0;

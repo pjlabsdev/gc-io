@@ -6,6 +6,7 @@
 
 mod arith;
 pub mod crai;
+pub mod query;
 mod codec;
 mod fqz;
 mod md5;
