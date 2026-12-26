@@ -218,6 +218,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("GCIO_DURCHREICHEN", "1 (norm passes lines already in htslib form through; 0: always the full way)"),
     ("GCIO_FMT_G", "1 (%g by exact integer rounding; 0: Rust formatting)"),
     ("GCIO_GT_FAST", "1 (VCF to BCF: GT-only lines with one-digit alleles in one pass; 0: general way)"),
+    ("GCIO_ARGS", "1 (unknown options, missing or bad option values are usage errors; 0: lenient as before)"),
     ("GCIO_MALLOC", "1 (raise glibc mmap/trim thresholds; 0: leave glibc as it is)"),
     ("GCIO_NO_UPDATE", "0 (1: no update check at the start)"),
     ("GCIO_LANG", "from LANG (de|en: language of the update messages)"),
